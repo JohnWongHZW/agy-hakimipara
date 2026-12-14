@@ -474,7 +474,7 @@ export function createMemoryV2Routes(ctx) {
         groupId: targetGroupId,
         userId: targetUserId,
         nickname: String(body?.nickname || '').trim(),
-        summary: body?.summary !== undefined ? String(body.summary || '').trim() : '',
+        summary: body?.summary !== undefined ? String(body.summary || '').trim() : undefined,
         tags: Array.isArray(body?.tags) ? body.tags : null,
         aliases: Array.isArray(body?.aliases) ? body.aliases : null,
         relation: body?.relation,

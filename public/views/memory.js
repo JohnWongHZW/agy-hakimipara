@@ -1470,6 +1470,7 @@ function renderMemMemberList() {
     renderMemDetailPane(null, true);
     return;
   }
+  const prevScrollTop = profList.scrollTop;
   profList.__memRenderedSig = nextSig;
   profList.innerHTML = visible.map((p) => {
     const key = profileKey(p);
@@ -1506,6 +1507,7 @@ function renderMemMemberList() {
       </div>
     </button>`;
   }).join('');
+  profList.scrollTop = prevScrollTop;
   bindAvatarFallbacks(profList);
   renderMemDetailPane(null, true);
 }

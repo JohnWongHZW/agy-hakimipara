@@ -2508,8 +2508,17 @@ function syncOverviewPresetFromV2(activeId) {
   __ovSelectedPresetId = OV_PRESET_LABELS[id] ? id : '';
   __ovExtrasFetchAt = 0;
   const nameEl = document.getElementById('ovPresetName');
-  if (nameEl && __ovSelectedPresetId) {
-    nameEl.textContent = OV_PRESET_LABELS[__ovSelectedPresetId];
+  if (nameEl) {
+    if (__ovSelectedPresetId) {
+      nameEl.textContent = OV_PRESET_LABELS[__ovSelectedPresetId];
+    } else if (id.startsWith('custom:')) {
+      const targetId = id.slice(7);
+      const list = Array.isArray(__ovLastSocialV2Config?.customPresets) ? __ovLastSocialV2Config.customPresets : [];
+      const found = list.find((p) => p && p.id === targetId);
+      if (found) nameEl.textContent = found.name || '自定义预设';
+    } else if (id === '') {
+      nameEl.textContent = '手动微调';
+    }
   }
 }
 
@@ -2550,6 +2559,10 @@ function detectOverviewPresetLabel(c) {
     if (explicitValid && OV_PRESET_LABELS[saved]) {
       __ovSelectedPresetId = saved;
       return OV_PRESET_LABELS[saved];
+    }
+    if (c.activePreset === '') {
+      __ovSelectedPresetId = '';
+      return '手动微调';
     }
     if (Array.isArray(c.customPresets) && c.customPresets.length > 0) {
       const hitNamed = c.customPresets.find((p) => matchesOvCustomPreset(c, p));

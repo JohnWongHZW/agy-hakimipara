@@ -13,7 +13,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { readConfigObject, atomicWriteJson } from '../src/bridge/bootstrap-fs-and-lock.js';
+import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
+import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
 import { createRemoteTaskRunner } from '../src/remote-task-runner.js';
 import { createRemoteTaskRoutes } from '../src/routes/remote-task.js';
 import {
@@ -493,7 +496,110 @@ try {
   assert.equal(allowedGroupSpeak.status, 200, '权限矩阵开启 sendVoice 后群聊 qq_speak 应正常放行');
   assert.equal(speakCalled, 1);
 
-  console.log('✅ test-bug-audit-fixes: 7 项深度审计与语音默认归零回归断言全部通过');
+  // ── Bug #8: POST /api/memory-v2/profile 局部更新未传 summary 时不得清空原摘要 ──
+  const memStateDir = path.join(tmpRoot, 'mem-partial-profile');
+  fs.mkdirSync(memStateDir, { recursive: true });
+  const sqliteMem = createSqliteMemoryEngine({ stateDir: memStateDir });
+  try {
+    const memRoutes = createMemoryV2Routes({
+      getCfg: () => ({}),
+      ROOT: tmpRoot,
+      readConfigObject,
+      atomicWriteJson,
+      sqliteMemory: sqliteMem,
+      sanitizeDisplayName: (s) => String(s || '').trim(),
+    });
+    const initSave = await invokeHandler(memRoutes, 'POST', '/api/memory-v2/profile', {
+      groupId: '100001',
+      userId: '200001',
+      nickname: '测试群友',
+      summary: '原始公开画像摘要',
+      tags: ['编程'],
+    });
+    assert.equal(initSave.status, 200);
+    assert.equal(initSave.body?.ok, true);
+
+    const partialTagsSave = await invokeHandler(memRoutes, 'POST', '/api/memory-v2/profile', {
+      groupId: '100001',
+      userId: '200001',
+      nickname: '测试群友',
+      tags: ['编程', '音乐'],
+    });
+    assert.equal(partialTagsSave.status, 200);
+    const afterPartial = sqliteMem.listProfiles({ groupId: '100001', limit: 10 }).find((p) => p.userId === '200001');
+    assert.equal(afterPartial?.summary, '原始公开画像摘要', '未传 summary 的局部保存应保留原摘要');
+    assert.deepEqual(afterPartial?.tags, ['编程', '音乐']);
+
+    const explicitClear = await invokeHandler(memRoutes, 'POST', '/api/memory-v2/profile', {
+      groupId: '100001',
+      userId: '200001',
+      nickname: '测试群友',
+      summary: '',
+    });
+    assert.equal(explicitClear.status, 200);
+    const afterClear = sqliteMem.listProfiles({ groupId: '100001', limit: 10 }).find((p) => p.userId === '200001');
+    assert.equal(afterClear?.summary, '', '显式传入空字符串 summary 时仍应允许清空摘要');
+  } finally {
+    sqliteMem.close?.();
+  }
+
+  // ── Bug #9: Windows 端口探测 netstat 必须带 windowsHide: true ──────────────
+  const bootstrapSrc = fs.readFileSync(path.resolve('src/bridge/bootstrap-fs-and-lock.js'), 'utf8');
+  const netstatLine = bootstrapSrc.split(/\r?\n/).find((l) => l.includes("execFileSync('netstat'"));
+  assert.ok(netstatLine && /windowsHide\s*:\s*true/.test(netstatLine), 'Windows netstat 探测必须传 windowsHide: true 防止冷启动闪黑窗');
+
+  // ── Bug #10: 省电简洁主题 (google-dark.css) 必须覆盖 .v2-speed-pill / .mem-filter-pill 等 is-active ──
+  const googleCss = fs.readFileSync(path.resolve('public/styles/google-dark.css'), 'utf8');
+  for (const sel of [
+    'button.v2-speed-pill.is-active',
+    'button.mem-filter-pill.is-active',
+    'button.live-outcome-chip.is-active',
+    'button.wp-kind-tab.is-active',
+  ]) {
+    assert.ok(googleCss.includes(sel), `google-dark.css 应包含省电模式选中态选择器 ${sel}`);
+  }
+
+  // ── Bug #11: 总览页 detectOverviewPresetLabel 在 activePreset === "" 手动微调态下不得误猜内置档位 ──
+  const routerSrc = fs.readFileSync(path.resolve('public/views/router.js'), 'utf8');
+  const ovBlockStart = routerSrc.indexOf('let __ovLastSocialV2Config = null;');
+  const ovBlockEnd = routerSrc.indexOf('function setOvFlag(', ovBlockStart);
+  assert.ok(ovBlockStart >= 0 && ovBlockEnd > ovBlockStart, 'router.js 应包含总览预设解析片段');
+  const ovDom = { ovPresetName: { textContent: '' } };
+  const ovSandbox = {
+    __ovExtrasFetchAt: 0,
+    document: { getElementById: (id) => ovDom[id] || null },
+  };
+  vm.runInNewContext(
+    routerSrc.slice(ovBlockStart, ovBlockEnd) + '\nthis._exports = { detectOverviewPresetLabel, syncOverviewPresetFromV2 };',
+    ovSandbox,
+  );
+  const { detectOverviewPresetLabel, syncOverviewPresetFromV2 } = ovSandbox._exports;
+  assert.equal(
+    detectOverviewPresetLabel({ wake: { recommendedProbability: 0.05 }, proactive: { enabled: false } }),
+    '活跃群聊',
+    '旧配置无 activePreset 字段时保留启发式兜底',
+  );
+  assert.equal(
+    detectOverviewPresetLabel({ activePreset: 'eco', wake: { recommendedProbability: 0 } }),
+    '极简省流',
+  );
+  assert.equal(
+    detectOverviewPresetLabel({ activePreset: '', wake: { recommendedProbability: 0.1 }, proactive: { enabled: false } }),
+    '手动微调',
+    '从内置档位切到 activePreset="" 手动微调态时总览页不得沿用旧缓存或误猜为活跃群聊',
+  );
+  syncOverviewPresetFromV2('');
+  assert.equal(ovDom.ovPresetName.textContent, '手动微调', 'syncOverviewPresetFromV2("") 应同步刷新总览页标题');
+
+  // ── Bug #12: 长期记忆成员列表重建 innerHTML 前后保留 scrollTop ──────────────
+  const memViewSrc = fs.readFileSync(path.resolve('public/views/memory.js'), 'utf8');
+  const memListIdx = memViewSrc.indexOf('function renderMemMemberList()');
+  const memListEnd = memViewSrc.indexOf('function syncMemGroupDropdowns(', memListIdx);
+  const memListFn = memViewSrc.slice(memListIdx, memListEnd);
+  assert.match(memListFn, /const\s+prevScrollTop\s*=\s*profList\.scrollTop/, 'renderMemMemberList 应在重写 innerHTML 前记录 scrollTop');
+  assert.match(memListFn, /profList\.scrollTop\s*=\s*prevScrollTop/, 'renderMemMemberList 应在重写 innerHTML 后恢复 scrollTop');
+
+  console.log('✅ test-bug-audit-fixes: 12 项深度审计、语音与前端/运行时修复回归断言全部通过');
 } finally {
   try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
 }
