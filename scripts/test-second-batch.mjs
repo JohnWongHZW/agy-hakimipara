@@ -707,7 +707,7 @@ test('live-inject & v2 non-standard prompts: inject target key, token header and
   assert.ok(liveInjectIdx > 0);
   const liveInjectSlice = sessionsLiveSrc.slice(liveInjectIdx, liveInjectIdx + 4400);
   assert.match(liveInjectSlice, /(?:ctx\.)?roleForWake\((?:targetKey|key)\)/);
-  assert.match(liveInjectSlice, /(?:ctx\.)?selfIdentityTextV2\(\)/);
+  assert.match(liveInjectSlice, /(?:ctx\.)?selfIdentityTextV2\([^)]*\)/);
   assert.match(liveInjectSlice, /(?:ctx\.)?buildV2TargetTokenHeader\((?:targetKey|key), stV2\.agentToken\)/);
   assert.match(liveInjectSlice, /let tokenLine = `【目标会话】\$\{(?:targetKey|key)\}\\n\\n`/);
 

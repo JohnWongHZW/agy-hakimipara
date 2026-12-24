@@ -490,3 +490,31 @@ export function appendLinkedGroupInjections({
     lines.push(PRIVATE_REMARK_PRIVACY_GUARDRAIL);
   }
 }
+
+export function resolveCachedGroupCard({ uid, matched, rule, getCachedGroupMemberName, friendPools = [] } = {}) {
+  const scopes = [rule?.sourceScope, rule?.targetScope].filter(Boolean);
+  const qqUid = String(matched?.qqUserId || '').trim();
+  const wxUid = String(matched?.resolvedWxUid || matched?.wxUserId || '').trim();
+  const cleanUid = String(uid || '').trim();
+  if (typeof getCachedGroupMemberName === 'function') {
+    for (const sc of scopes) {
+      const isWxScope = String(sc).startsWith('wechat:');
+      const candIds = [...new Set([isWxScope ? wxUid : qqUid, cleanUid].filter(Boolean))];
+      for (const cid of candIds) {
+        const card = String(getCachedGroupMemberName(sc, cid) || '').trim();
+        if (card) return isWxScope ? card.replace(/^\[微信\]\s*/, '').trim() : card;
+      }
+    }
+  }
+  const pool = friendPools.flatMap((list) => (Array.isArray(list) ? list : []));
+  for (const [plat, candId] of [['qq', qqUid], ['wechat', wxUid], ['qq', cleanUid], ['wechat', cleanUid]]) {
+    if (!candId) continue;
+    const hit = pool.find((f) => f && (f.platform === 'wechat' ? 'wechat' : 'qq') === plat && String(f.id ?? f.user_id ?? '').trim() === candId);
+    if (hit) {
+      const rawNick = String(hit.nickname || hit.name || '').trim();
+      const cleanNick = plat === 'wechat' ? rawNick.replace(/^\[微信\]\s*/, '').trim() : rawNick;
+      if (cleanNick) return cleanNick;
+    }
+  }
+  return '';
+}
