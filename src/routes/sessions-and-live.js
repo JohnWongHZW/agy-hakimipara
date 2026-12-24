@@ -1381,7 +1381,7 @@ export function createSessionsAndLiveRoutes(ctx) {
             ? `【当前角色】${activeRole}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
             : `${rolePick.text}\n\n`;
         }
-        identityLine = ctx.selfIdentityTextV2();
+        identityLine = ctx.selfIdentityTextV2(targetKey);
         const stV2 = ctx.getSocialV2State(targetKey);
         tokenLine = ctx.buildV2TargetTokenHeader(targetKey, stV2.agentToken);
       }

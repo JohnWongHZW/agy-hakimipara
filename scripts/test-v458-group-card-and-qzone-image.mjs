@@ -79,6 +79,46 @@ test('Issue #246: 群聊身份提示词注入当前群名片与群名称，且�
   assert.ok(!privNicks.includes('测试群小猫'), '私聊名字候选不应包含群名片');
 });
 
+test('Issue #246: 微信会话身份提示词不泄露 QQ 号、群名称按平台严格隔离且路由透传 sessionKey', () => {
+  const snapRuntime = createSnapshotAndNoticesRuntime({
+    STATE_DIR: os.tmpdir(),
+    SEND_TIMEOUT_MS: 5000,
+    getCfg: () => ({ wechat: { selfName: '微信小猫' } }),
+    getCurrentMode: () => 'reserved2',
+    getSocialV2: () => ({ conversations: new Map() }),
+    getSelfUserId: () => '469508057',
+    getSelfDisplayName: () => '全局QQ昵称',
+    getWechatSelfName: () => '微信小猫',
+    getCachedSelfGroupCard: () => '不应混入的QQ群名片',
+    getGroupNameByKey: (k) => (k === 'wechat:group:100001' ? '微信摸鱼群' : 'QQ摸鱼群'),
+    parsePlatformKey,
+    isGroupSessionKey,
+  });
+
+  const wxGroupIdentity = snapRuntime.selfIdentityTextV2('wechat:group:100001');
+  assert.match(wxGroupIdentity, /微信摸鱼群/);
+  assert.match(wxGroupIdentity, /微信小猫/);
+  assert.doesNotMatch(wxGroupIdentity, /469508057/, '微信会话严禁泄露 QQ 号');
+  assert.doesNotMatch(wxGroupIdentity, /QQ/i, '微信会话不应出现 QQ 文案');
+  assert.doesNotMatch(wxGroupIdentity, /不应混入的QQ群名片/);
+
+  const wxPrivIdentity = snapRuntime.selfIdentityTextV2('wechat:private:999');
+  assert.match(wxPrivIdentity, /微信小猫/);
+  assert.doesNotMatch(wxPrivIdentity, /微信摸鱼群/);
+  assert.doesNotMatch(wxPrivIdentity, /469508057/);
+
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src/bridge.js'), 'utf8');
+  assert.match(bridgeSrc, /let getCachedGroupMemberNameRef = null;/, '应避免 TDZ 引用 getCachedGroupMemberName');
+  assert.match(bridgeSrc, /gp === targetPlatform/, 'getGroupNameByKey 必须按平台严格隔离');
+  assert.match(bridgeSrc, /replace\(\/\^\\\[微信\\\]\\s\*\/, ''\)/, '微信群名应剥离 [微信] 装饰前缀');
+
+  const v2CoreSrc = fs.readFileSync(path.join(process.cwd(), 'src/routes/social-v2-core.js'), 'utf8');
+  assert.match(v2CoreSrc, /ctx\.selfIdentityTextV2\(key\)/, 'qq_get_prompt 应传入 session key');
+
+  const sessionsLiveSrc = fs.readFileSync(path.join(process.cwd(), 'src/routes/sessions-and-live.js'), 'utf8');
+  assert.match(sessionsLiveSrc, /ctx\.selfIdentityTextV2\(targetKey\)/, '实时围观插话应传入 targetKey');
+});
+
 test('Issue #253: QQ 空间说说 postImageMode 配置归一化与图库按文案动态轮换', async () => {
   assert.equal(DEFAULT_QZONE_CONFIG.postImageMode, 'dynamic');
   assert.equal(normalizeQzoneConfig({ postImageMode: 'gallery' }).postImageMode, 'gallery');
