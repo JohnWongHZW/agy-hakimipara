@@ -1375,13 +1375,40 @@ export function createIncomingCommandAndChatHandler({
             replySource: ticket.replySource,
             admitEpoch: ticket.admitEpoch,
           });
+          const targetedFallbackHistory = [];
+          const targetedReplied = [];
           if (Array.isArray(targetedHook?.replies)) {
             for (const r of targetedHook.replies) {
-              if (r?.reply) await sendToQQ(key, r.reply);
+              if (r?.reply) {
+                await sendToQQ(key, r.reply);
+                targetedReplied.push(r);
+              }
+              if (r?.recordToHistory === true) {
+                targetedFallbackHistory.push({
+                  extensionId: r.extensionId || onMsgSlash.extensionId,
+                  reply: r.reply,
+                  historySummary: r.historySummary,
+                  ...(r.recordUserMessage === false ? { recordUserMessage: false } : {}),
+                });
+              }
             }
           }
-          if (targetedHook?.blocked || targetedHook?.block || (Array.isArray(targetedHook?.replies) && targetedHook.replies.some((r) => r?.reply))) {
-            appendActivity?.(`${key} [ext:${onMsgSlash.extensionId}] 统一斜杠转 onMessage：${formatExtActivity(plainContent, 60)}`);
+          const isTargetedBlocked = Boolean(targetedHook?.blocked || targetedHook?.block);
+          const effectiveTargetedHistory = Array.isArray(targetedHook?.historyRecords) && targetedHook.historyRecords.length > 0
+            ? targetedHook.historyRecords
+            : targetedFallbackHistory;
+          if (effectiveTargetedHistory.length > 0) {
+            const wantUserMsg = isTargetedBlocked
+              ? effectiveTargetedHistory.some((r) => r?.recordUserMessage !== false)
+              : false;
+            writeExtensionHistory(effectiveTargetedHistory, { includeUserMessage: wantUserMsg });
+          }
+          if (isTargetedBlocked || targetedReplied.length > 0) {
+            const targetedSummary = formatExtActivity(
+              targetedReplied.map((r) => r.historySummary || r.reply).filter(Boolean).join(' / '),
+              60,
+            );
+            appendActivity?.(`${key} [ext:${onMsgSlash.extensionId}] 统一斜杠转 onMessage：${formatExtActivity(plainContent, 60)}${targetedSummary ? ` -> ${targetedSummary}` : ''}`);
             return;
           }
         }

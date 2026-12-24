@@ -1182,3 +1182,153 @@ test('RemoteTask-11: 主人私聊对话自然派活 (handleOwnerChatAction + /ap
   const resOff = await callOwnerChat('valid-agent-tok', { key: 'private:10001', action: 'dispatch', task: '再查一次' });
   assert.equal(resOff.status, 403);
 });
+
+test('RemoteTask-12: 原生集成 AGY 连续多轮对话桥 (/mt, /mt-pause 切后台不中断, /mt-continue 接回, 私聊免前缀追问, 群聊防劫持, /mt-end)', async () => {
+  const sent = [];
+  const execCalls = [];
+  let releaseTurn1;
+
+  const runner = createRemoteTaskRunner({
+    ROOT: process.cwd(),
+    workspaceDir: process.cwd(),
+    getCfg: () => ({
+      ownerQQ: '10001',
+      remoteTask: { enabled: true, model: 'pro' },
+    }),
+    sendToQQ: async (key, msg) => {
+      sent.push({ key, msg });
+      return true;
+    },
+    createStandbyCascadeFn: async () => null,
+    executeClientLsTurnFn: async (opts) => {
+      execCalls.push({ turn: execCalls.length + 1, conversationId: opts.conversationId || '', promptText: opts.promptText });
+      if (execCalls.length === 1) {
+        await new Promise((resolve) => { releaseTurn1 = resolve; });
+        opts.onConversationId?.('conv-mt-native-01');
+        return { response: '第一轮架构排查完毕', conversationId: 'conv-mt-native-01', aborted: false };
+      }
+      return {
+        response: `第 ${execCalls.length} 轮追问已完成`,
+        conversationId: opts.conversationId || 'conv-mt-native-01',
+        aborted: false,
+      };
+    },
+  });
+
+  // 1) 私聊 /mt 开启连续模式
+  const rStart = await runner.tryHandleIncomingMessage({
+    key: 'qq:private:10001',
+    kind: 'private',
+    incomingChannel: 'qq',
+    userId: '10001',
+    plainContent: '/mt 排查数据库连接池',
+    isOwner: true,
+  });
+  assert.equal(rStart.handled, true);
+  assert.equal(runner.getStatusSnapshot().multiturnSessions.length, 1);
+
+  // 2) T1 运行中途发送 /mt-pause 切后台（不中断 T1）
+  const rPause = await runner.tryHandleIncomingMessage({
+    key: 'qq:private:10001',
+    kind: 'private',
+    incomingChannel: 'qq',
+    userId: '10001',
+    plainContent: '/mt-pause',
+    isOwner: true,
+  });
+  assert.equal(rPause.handled, true);
+  assert.equal(runner.getStatusSnapshot().multiturnSessions[0]?.paused, true);
+  assert.equal(runner.getStatusSnapshot().tasks[0]?.status, 'running', '/mt-pause 绝不能中断运行中的后台轮次');
+
+  // 3) 挂起/后台期间私聊普通消息与「结束」必须直接放行给日常猫猫聊天
+  const rChat1 = await runner.tryHandleIncomingMessage({
+    key: 'qq:private:10001',
+    kind: 'private',
+    incomingChannel: 'qq',
+    userId: '10001',
+    plainContent: '晚饭吃什么呀',
+    isOwner: true,
+  });
+  assert.equal(rChat1.handled, false);
+  const rChatEndWord = await runner.tryHandleIncomingMessage({
+    key: 'qq:private:10001',
+    kind: 'private',
+    incomingChannel: 'qq',
+    userId: '10001',
+    plainContent: '结束',
+    isOwner: true,
+  });
+  assert.equal(rChatEndWord.handled, false, '挂起期间发「结束」不应误终止后台连续任务');
+
+  // 4) 放行 T1，验证后台完成自动带 [后台连续任务 T1 已完成] 前缀通知
+  releaseTurn1();
+  for (let i = 0; i < 40; i += 1) {
+    if (sent.some((s) => s.msg.includes('[后台连续任务 T1 已完成]'))) break;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.equal(sent.some((s) => s.msg.includes('[后台连续任务 T1 已完成]')), true);
+
+  // 5) /mt-continue 附带追问接回前台并复用 conv-mt-native-01
+  const rCont = await runner.tryHandleIncomingMessage({
+    key: 'qq:private:10001',
+    kind: 'private',
+    incomingChannel: 'qq',
+    userId: '10001',
+    plainContent: '/mt-continue 再看一下连接超时参数',
+    isOwner: true,
+  });
+  assert.equal(rCont.handled, true);
+  for (let i = 0; i < 40; i += 1) {
+    if (execCalls.length >= 2) break;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.equal(execCalls[1].conversationId, 'conv-mt-native-01');
+
+  // 6) 前台活跃态私聊直接发普通消息免前缀自动追问，发「结束任务」自动退出
+  const rFollow = await runner.tryHandleIncomingMessage({
+    key: 'qq:private:10001',
+    kind: 'private',
+    incomingChannel: 'qq',
+    userId: '10001',
+    plainContent: '顺便把最大连接数改成 20',
+    isOwner: true,
+  });
+  assert.equal(rFollow.handled, true, '私聊前台活跃态应自动拦截并追问');
+  for (let i = 0; i < 40; i += 1) {
+    if (execCalls.length >= 3) break;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.equal(execCalls[2].conversationId, 'conv-mt-native-01');
+
+  const rNaturalEnd = await runner.tryHandleIncomingMessage({
+    key: 'qq:private:10001',
+    kind: 'private',
+    incomingChannel: 'qq',
+    userId: '10001',
+    plainContent: '结束任务',
+    isOwner: true,
+  });
+  assert.equal(rNaturalEnd.handled, true);
+  assert.equal(runner.getStatusSnapshot().multiturnSessions.length, 0);
+
+  // 7) 群聊开启 /mt 后普通消息绝不劫持
+  await runner.tryHandleIncomingMessage({
+    key: 'qq:group:999001',
+    kind: 'group',
+    incomingChannel: 'qq',
+    userId: '10001',
+    plainContent: '/mt 群里跑个分析',
+    isOwner: true,
+  });
+  const rGroupNormal = await runner.tryHandleIncomingMessage({
+    key: 'qq:group:999001',
+    kind: 'group',
+    incomingChannel: 'qq',
+    userId: '10001',
+    plainContent: '哈哈今天天气不错',
+    isOwner: true,
+  });
+  assert.equal(rGroupNormal.handled, false, '群聊连续模式绝不劫持普通消息');
+  await runner.shutdownPhysical();
+  assert.equal(runner.getStatusSnapshot().multiturnSessions.length, 0);
+});

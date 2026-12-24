@@ -427,6 +427,78 @@ export function createRemoteTaskRunner({
     if (!mid) return '';
     return sentMessageIdToTaskId.get(mid) || '';
   }
+
+  // 连续多轮对话桥状态（整合自 agy-multiturn）：normSessionKey -> { active, paused, taskId, rootTaskId, conversationId, model, userId, updatedAt }
+  const multiturnSessions = new Map();
+  function parseMultiturnCommand(rawText) {
+    const raw = String(rawText ?? '').trim();
+    if (!raw) return null;
+    const m = raw.match(/^([/#!])mt(?:-(pause|continue|resume|cancel|end|new|status))?(?:\s+([\s\S]*))?$/i);
+    if (!m) return null;
+    const sub = String(m[2] || '').toLowerCase();
+    const rest = String(m[3] || '').trim();
+    if (sub === 'pause') return { action: 'pause' };
+    if (sub === 'continue' || sub === 'resume') return { action: 'continue', taskText: rest };
+    if (sub === 'cancel') return { action: 'cancel' };
+    if (sub === 'end') return { action: 'end' };
+    if (sub === 'status') return { action: 'status' };
+    let modelOverride = '';
+    let taskText = rest;
+    const modelM = taskText.match(/^--([a-z0-9_.-]+)(?:\s+([\s\S]*))?$/i);
+    if (modelM) {
+      modelOverride = normalizeModelFlag(modelM[1]);
+      taskText = String(modelM[2] || '').trim();
+    }
+    if (sub === 'new') return { action: 'new', modelOverride, taskText };
+    return { action: 'mt', modelOverride, taskText };
+  }
+  function syncMultiturnAfterDispatch(normKey, task, userId) {
+    const prev = multiturnSessions.get(normKey);
+    if (!prev || !prev.active) return;
+    prev.taskId = task.taskId;
+    prev.rootTaskId = task.rootTaskId || task.taskId;
+    if (task.conversationId) prev.conversationId = task.conversationId;
+    prev.model = task.model || prev.model;
+    if (userId) prev.userId = String(userId);
+    prev.updatedAt = Date.now();
+  }
+  function getMultiturnRunningTask(mt) {
+    if (!mt) return null;
+    const direct = mt.taskId ? tasksById.get(mt.taskId) : null;
+    if (direct && direct.status === 'running') return direct;
+    for (const t of tasksById.values()) {
+      if (t && t.status === 'running' && ((mt.rootTaskId && t.rootTaskId === mt.rootTaskId) || (mt.conversationId && t.conversationId === mt.conversationId))) {
+        return t;
+      }
+    }
+    return null;
+  }
+  function buildMultiturnReuseTarget(mt) {
+    if (!mt) return null;
+    const linked = mt.taskId ? tasksById.get(mt.taskId) : null;
+    if (linked && (linked.conversationId || linked.status === 'running')) {
+      return {
+        taskId: linked.taskId,
+        rootTaskId: linked.rootTaskId || linked.taskId,
+        conversationId: linked.conversationId || mt.conversationId || '',
+        pendingParentTaskId: (!linked.conversationId && linked.status === 'running') ? linked.taskId : '',
+        model: linked.model || mt.model,
+        subject: linked.subject || linked.taskText,
+        taintReasons: [...(linked.taintReasons || [])],
+      };
+    }
+    if (mt.conversationId) {
+      return {
+        taskId: mt.taskId || '',
+        rootTaskId: mt.rootTaskId || mt.taskId || '',
+        conversationId: mt.conversationId,
+        model: mt.model,
+        subject: '',
+        taintReasons: [],
+      };
+    }
+    return null;
+  }
   let taskSeq = 0;
   let decisionSeq = 0;
 
@@ -1598,6 +1670,11 @@ export function createRemoteTaskRunner({
       task.tokenExpiresAt = Date.now() + TASK_TOKEN_AFTER_DONE_GRACE_MS;
       task.timings = res?.timings || null;
       if (res?.conversationId) task.conversationId = res.conversationId;
+      const mtAfterDone = multiturnSessions.get(normalizeSessionKeyForRouting(originKey));
+      if (mtAfterDone && mtAfterDone.active && (mtAfterDone.taskId === task.taskId || (mtAfterDone.rootTaskId && mtAfterDone.rootTaskId === task.rootTaskId))) {
+        if (task.conversationId) mtAfterDone.conversationId = task.conversationId;
+        mtAfterDone.updatedAt = Date.now();
+      }
       schedulePersist(true);
 
       let finalBody = String(res?.response ?? '');
@@ -1607,12 +1684,15 @@ export function createRemoteTaskRunner({
         finalBody = finalBody.slice(finalBody.indexOf('||') + 2);
       }
       finalBody = finalBody.replace(/\|\|/g, platform === 'wechat' ? ' ' : '\n\n').trim();
+      const bgPrefix = (mtAfterDone && mtAfterDone.active && mtAfterDone.paused)
+        ? `[后台连续任务 ${task.taskId} 已完成]\n`
+        : '';
 
       if (finalBody) {
-        await sendDirectIm(originKey, finalBody, task);
+        await sendDirectIm(originKey, `${bgPrefix}${finalBody}`, task);
       } else if (!firstBubbleSent && task.sentToOriginViaTool === 0) {
         const elapsedSec = ((task.finishedAt - task.createdAt) / 1000).toFixed(1);
-        await sendDirectIm(originKey, `✅ 远程任务 [${task.taskId}] 已执行完成（耗时 ${elapsedSec}s）。`, task);
+        await sendDirectIm(originKey, `${bgPrefix}✅ 远程任务 [${task.taskId}] 已执行完成（耗时 ${elapsedSec}s）。`, task);
       }
       if (typeof onTaskResultDelivered === 'function') {
         try {
@@ -1816,6 +1896,7 @@ export function createRemoteTaskRunner({
   async function shutdownPhysical(reason = '远程派活总开关已物理关闭') {
     standbyPool.clear();
     standbyInFlight.clear();
+    multiturnSessions.clear();
     for (const rec of [...pendingDecisionsById.values()]) {
       rec.status = 'cancelled';
       removePendingDecisionRecord(rec);
@@ -1875,6 +1956,186 @@ export function createRemoteTaskRunner({
       channel: incomingChannel,
       cfg,
     });
+    const normSessionKey = normalizeSessionKeyForRouting(sessionKey);
+
+    // 连续多轮对话桥指令（/mt、/mt-pause、/mt-continue、/mt-cancel、/mt-end、/mt-new、/mt-status）
+    const mtCmd = !parsed ? parseMultiturnCommand(raw) : null;
+    if (mtCmd) {
+      if (!adminOk) {
+        await sendDirectIm(sessionKey, '为了安全，仅管理员可使用连续多轮远程任务哦~');
+        return { handled: true };
+      }
+      const pfx = incomingChannel === 'wechat' ? '#mt' : '/mt';
+      const existingMt = multiturnSessions.get(normSessionKey);
+      if (mtCmd.action === 'status') {
+        if (!existingMt || !existingMt.active) {
+          await sendDirectIm(sessionKey, `当前会话未开启连续多轮模式。发送 ${pfx} <任务内容> 即可开启。`);
+          return { handled: true };
+        }
+        const runningMt = getMultiturnRunningTask(existingMt);
+        const stateLabel = existingMt.paused
+          ? (runningMt ? `后台运行中 (${runningMt.taskId})` : '已挂起（保留会话，前台日常聊天）')
+          : (runningMt ? `前台运行中 (${runningMt.taskId})` : '前台待命（私聊可直接发消息追问）');
+        await sendDirectIm(
+          sessionKey,
+          `连续多轮任务状态：${stateLabel}\n• 绑定任务：${existingMt.taskId || '待首轮创建'} | 模型：${existingMt.model || resolveConfiguredModel()}\n• 指令：${pfx}-pause 切后台 | ${pfx}-continue [追问] 接回 | ${pfx}-cancel 中断本轮 | ${pfx}-end 结束`,
+        );
+        return { handled: true };
+      }
+      if (mtCmd.action === 'pause') {
+        if (!existingMt || !existingMt.active) {
+          await sendDirectIm(sessionKey, '当前没有活跃的连续多轮任务可挂起。');
+          return { handled: true };
+        }
+        existingMt.paused = true;
+        existingMt.updatedAt = Date.now();
+        const runningMt = getMultiturnRunningTask(existingMt);
+        await sendDirectIm(
+          sessionKey,
+          runningMt
+            ? `⏸ 已切回日常聊天，当前任务 [${runningMt.taskId}] 继续在后台运行（完成后自动通知）；随时发 ${pfx}-continue 接回。`
+            : `⏸ 已挂起连续任务（保留会话上下文），随时发 ${pfx}-continue [追问] 接回。`,
+        );
+        return { handled: true };
+      }
+      if (mtCmd.action === 'cancel') {
+        if (!existingMt || !existingMt.active) {
+          await sendDirectIm(sessionKey, '当前没有活跃的连续多轮任务。');
+          return { handled: true };
+        }
+        const runningMt = getMultiturnRunningTask(existingMt);
+        const cancelled = runningMt ? await cancelTask(runningMt.taskId, sessionKey) : null;
+        await sendDirectIm(
+          sessionKey,
+          cancelled
+            ? `🛑 已中断本轮任务 [${cancelled.taskId}]（连续会话与${existingMt.paused ? '挂起' : '前台'}状态已保留）。`
+            : '当前连续会话没有正在运行的轮次。',
+        );
+        return { handled: true };
+      }
+      if (mtCmd.action === 'end') {
+        if (!existingMt || !existingMt.active) {
+          await sendDirectIm(sessionKey, '当前没有活跃的连续多轮任务。');
+          return { handled: true };
+        }
+        const runningMt = getMultiturnRunningTask(existingMt);
+        if (runningMt) await cancelTask(runningMt.taskId, sessionKey);
+        multiturnSessions.delete(normSessionKey);
+        await sendDirectIm(sessionKey, '✅ 已结束连续多轮任务会话，已恢复正常日常聊天。');
+        return { handled: true };
+      }
+      if (mtCmd.action === 'continue') {
+        if (!existingMt || !existingMt.active) {
+          await sendDirectIm(sessionKey, `当前没有已挂起或后台运行中的连续任务，请先发送 ${pfx} <任务内容> 开启。`);
+          return { handled: true };
+        }
+        existingMt.paused = false;
+        existingMt.updatedAt = Date.now();
+        if (!mtCmd.taskText) {
+          const runningMt = getMultiturnRunningTask(existingMt);
+          await sendDirectIm(
+            sessionKey,
+            runningMt
+              ? `▶️ 已接回连续任务前台（[${runningMt.taskId}] 仍在运行中，可直接发追问排队）。`
+              : `▶️ 已接回连续任务前台（绑定 ${existingMt.taskId || '当前会话'}），${isGroupSessionKey(sessionKey) ? `发送 ${pfx} <追问>` : '直接发消息'}即可继续。`,
+          );
+          return { handled: true };
+        }
+        const reuseTarget = buildMultiturnReuseTarget(existingMt);
+        const dispatched = dispatchTask({
+          originKey: sessionKey,
+          platform: incomingChannel === 'wechat' ? 'wechat' : 'qq',
+          userId,
+          taskText: mtCmd.taskText,
+          modelOverride: '',
+          initialTaintReasons: [],
+          reuseTarget,
+          routingReason: reuseTarget ? 'multiturn_continue' : 'multiturn_new',
+        });
+        syncMultiturnAfterDispatch(normSessionKey, dispatched, userId);
+        return { handled: true };
+      }
+      if (mtCmd.action === 'new') {
+        const nextMt = {
+          active: true,
+          paused: false,
+          taskId: '',
+          rootTaskId: '',
+          conversationId: '',
+          model: mtCmd.modelOverride || existingMt?.model || resolveConfiguredModel(),
+          userId: String(userId ?? ''),
+          updatedAt: Date.now(),
+        };
+        multiturnSessions.set(normSessionKey, nextMt);
+        if (!mtCmd.taskText) {
+          await sendDirectIm(sessionKey, '🆕 已轮换为全新连续任务会话，下一条追问将自动新建 Antigravity 会话。');
+          return { handled: true };
+        }
+        const dispatched = dispatchTask({
+          originKey: sessionKey,
+          platform: incomingChannel === 'wechat' ? 'wechat' : 'qq',
+          userId,
+          taskText: mtCmd.taskText,
+          modelOverride: mtCmd.modelOverride,
+          initialTaintReasons: [],
+          reuseTarget: null,
+          routingReason: 'multiturn_rotate_new',
+        });
+        syncMultiturnAfterDispatch(normSessionKey, dispatched, userId);
+        return { handled: true };
+      }
+      // mtCmd.action === 'mt'
+      if (!mtCmd.taskText) {
+        const stateText = existingMt?.active
+          ? `当前连续模式：${existingMt.paused ? '已挂起/后台' : '前台活跃'}（${existingMt.taskId || '待首轮'}）`
+          : '当前未开启连续多轮模式';
+        await sendDirectIm(
+          sessionKey,
+          [
+            `AGY 连续多轮远程任务（${stateText}）：`,
+            `• ${pfx} [--pro|--flash] <任务>：开启或继续连续多轮任务`,
+            `• ${pfx}-pause：切回日常聊天（运行中不中断，转后台完成后通知）`,
+            `• ${pfx}-continue [追问]：接回后台/挂起会话`,
+            `• ${pfx}-cancel：仅中断当前轮次（保留会话）`,
+            `• ${pfx}-new [任务]：轮换为全新会话`,
+            `• ${pfx}-end：结束连续任务并恢复日常聊天`,
+            `• ${pfx}-status：查看连续会话状态`,
+          ].join('\n'),
+        );
+        return { handled: true };
+      }
+      let mt = existingMt;
+      if (!mt || !mt.active) {
+        mt = {
+          active: true,
+          paused: false,
+          taskId: '',
+          rootTaskId: '',
+          conversationId: '',
+          model: mtCmd.modelOverride || resolveConfiguredModel(),
+          userId: String(userId ?? ''),
+          updatedAt: Date.now(),
+        };
+        multiturnSessions.set(normSessionKey, mt);
+      } else {
+        mt.paused = false;
+        mt.updatedAt = Date.now();
+        if (mtCmd.modelOverride) mt.model = mtCmd.modelOverride;
+      }
+      const reuseTarget = buildMultiturnReuseTarget(mt);
+      const dispatched = dispatchTask({
+        originKey: sessionKey,
+        platform: incomingChannel === 'wechat' ? 'wechat' : 'qq',
+        userId,
+        taskText: mtCmd.taskText,
+        modelOverride: mtCmd.modelOverride,
+        initialTaintReasons: [],
+        reuseTarget,
+        routingReason: reuseTarget ? 'multiturn_followup' : 'multiturn_start',
+      });
+      syncMultiturnAfterDispatch(normSessionKey, dispatched, userId);
+      return { handled: true };
+    }
 
     // 引用远程任务气泡免前缀直接续派 / 追补排队 / 取消（不抢占挂起拍板和斜杠命令）
     if (!parsed && adminOk && !raw.startsWith('/') && !hasPendingDecision(sessionKey) && quotedMessageId) {
@@ -1895,6 +2156,33 @@ export function createRemoteTaskRunner({
       }
     }
 
+    // 私聊连续多轮前台活跃态：免前缀自动追问并静默拦截日常猫猫回复（群聊与挂起态绝不劫持）
+    if (!parsed && adminOk && !isGroupSessionKey(sessionKey) && !raw.startsWith('/') && !hasPendingDecision(sessionKey)) {
+      const activeMt = multiturnSessions.get(normSessionKey);
+      if (activeMt && activeMt.active && !activeMt.paused) {
+        if (/^(?:结束|结束任务|退出连续任务|退出多轮)[吧了啊！!。.~～]*$/i.test(raw)) {
+          const runningMt = getMultiturnRunningTask(activeMt);
+          if (runningMt) await cancelTask(runningMt.taskId, sessionKey);
+          multiturnSessions.delete(normSessionKey);
+          await sendDirectIm(sessionKey, '✅ 已结束连续多轮任务会话，已恢复正常日常聊天。');
+          return { handled: true };
+        }
+        const reuseTarget = buildMultiturnReuseTarget(activeMt);
+        const dispatched = dispatchTask({
+          originKey: sessionKey,
+          platform: incomingChannel === 'wechat' ? 'wechat' : 'qq',
+          userId,
+          taskText: raw,
+          modelOverride: '',
+          initialTaintReasons: [],
+          reuseTarget,
+          routingReason: reuseTarget ? 'multiturn_private_followup' : 'multiturn_private_start',
+        });
+        syncMultiturnAfterDispatch(normSessionKey, dispatched, userId);
+        return { handled: true };
+      }
+    }
+
     if (parsed) {
       if (!adminOk) {
         if (parsed.kind === 'dispatch') {
@@ -1912,6 +2200,7 @@ export function createRemoteTaskRunner({
           `${prefixHint} 继续 T2 [补充要求] · 指定续派到 T2 所在会话（也支持 ${prefixHint} T2）`,
           `${prefixHint} 状态 [T编号] · 查看运行与近期可续派任务编号`,
           `${prefixHint} 取消 [T编号] · 中止运行/排队中的任务`,
+          `${incomingChannel === 'wechat' ? '#mt' : '/mt'} <任务内容> · 开启连续多轮模式（支持 -pause 切后台 / -continue 接回 / -end 结束）`,
           '可选模型前缀：--pro / --flash / --flash_lite',
         ].join('\n');
         await sendDirectIm(sessionKey, helpMsg);
@@ -2134,12 +2423,23 @@ export function createRemoteTaskRunner({
       createdAt: d.createdAt,
       expiresAt: d.expiresAt,
     }));
+    const activeMultiturn = [...multiturnSessions.entries()].map(([sk, mt]) => ({
+      sessionKey: sk,
+      active: Boolean(mt.active),
+      paused: Boolean(mt.paused),
+      taskId: mt.taskId || '',
+      rootTaskId: mt.rootTaskId || '',
+      conversationId: mt.conversationId || '',
+      model: mt.model || '',
+      updatedAt: mt.updatedAt || 0,
+    }));
     return {
       enabled: isEnabled(),
       defaultModel: resolveConfiguredModel(),
       standbyModelsReady: [...standbyPool.keys()],
       standbyInFlightModels: [...standbyInFlight.keys()],
       pendingDecisions,
+      multiturnSessions: activeMultiturn,
       tasks,
     };
   }

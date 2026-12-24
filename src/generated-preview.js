@@ -390,35 +390,9 @@ export function verifyGeneratedImageResend({
     ),
   );
   const explicitOwners = sessionTasks.filter((t) => t.files.has(realFile));
-  const roots = Array.isArray(brainRoots) ? brainRoots : [];
   let taskBound = false;
   if (explicitOwners.length > 0) {
     taskBound = explicitOwners.some((t) => requesterMatched.includes(t));
-  } else if (!receiptStatMatches) {
-    const mtimeCandidates = activeTasks.filter((t) => {
-      const conv = t.conversationId || conversationId;
-      if (!conv || !/^[\w-]+$/.test(conv)) return false;
-      if (!roots.some((r) => path.dirname(realFile) === canonicalDirSafe(path.resolve(r, conv)))) return false;
-      return stat.mtimeMs >= t.authorizedAt - 2000 && stat.mtimeMs <= t.expiresAt;
-    });
-    if (mtimeCandidates.length > 0) {
-      // 并发安全隔离（#165）：群聊中存在多个不同请求者的活跃任务时，禁止对未绑定产物按 mtime 猜测归属
-      const candidateOwnerSigs = new Set(
-        mtimeCandidates.map((t) => (t.requesterSet.size > 0 ? [...t.requesterSet].sort().join(',') : '*')),
-      );
-      if (isGroup && !isOwner && candidateOwnerSigs.size > 1) {
-        return {
-          allowed: false,
-          status: 403,
-          code: 'resend_unbound_artifact',
-          error: '补发成图拦截：同群存在多位成员并发生成的未绑定图片，无法安全确认归属，禁止按时间推测补发。',
-        };
-      }
-      const preceding = mtimeCandidates.filter((t) => t.authorizedAt <= stat.mtimeMs + 500);
-      const pool = preceding.length > 0 ? preceding : mtimeCandidates;
-      const closestTask = pool.reduce((best, cur) => (cur.authorizedAt >= best.authorizedAt ? cur : best), pool[0]);
-      taskBound = isOwner || requesterMatched.includes(closestTask);
-    }
   }
 
   if (!receiptBound && !taskBound) {
@@ -426,7 +400,7 @@ export function verifyGeneratedImageResend({
       allowed: false,
       status: 403,
       code: 'resend_unbound_artifact',
-      error: '补发成图拦截：目标图片不属于当前会话中与原请求者绑定的已授权生图任务。',
+      error: '补发成图拦截：目标图片未绑定到当前会话中对应请求者的已授权生图任务回执，禁止按时间推测补发。',
     };
   }
   return { allowed: true, status: 200, code: 'ok', error: '' };

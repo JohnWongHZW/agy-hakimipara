@@ -374,7 +374,7 @@ test('Issue #255 补齐: 仅通过 onMessage 处理的旧插件支持统一 / �
   assert.deepEqual(scoped, { mode: 'scoped', extensionId: 'duel-v2', rewrittenText: '决斗 @小明' });
 });
 
-test('Issue #165 补齐: 群聊并发多用户未绑定成图禁止按 mtime 推测归属', () => {
+test('Issue #165 彻底绑定回执: 无论单候选还是多用户并发，未绑定回执成图均禁止按 mtime 推测归属', () => {
   clearGeneratedImageTasksForTest();
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-165-conc-'));
   const convDir = path.join(tmpRoot, 'conv_conc');
@@ -383,10 +383,22 @@ test('Issue #165 补齐: 群聊并发多用户未绑定成图禁止按 mtime 推
   fs.writeFileSync(imgFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
   const now = Date.now();
   try {
+    // 单候选（仅 1 位成员）未绑定回执也禁止按 mtime 猜测归属
     authorizeGeneratedImageTask({ key: 'qq:group:888', requesterUserId: '101', conversationId: 'conv_conc', now: now - 5000 });
-    authorizeGeneratedImageTask({ key: 'qq:group:888', requesterUserId: '202', conversationId: 'conv_conc', now: now - 1000 });
+    const resSingle = verifyGeneratedImageResend({
+      file: imgFile,
+      key: 'qq:group:888',
+      requesterUserIds: ['101'],
+      brainRoots: [tmpRoot],
+      conversationId: 'conv_conc',
+      now,
+    });
+    assert.equal(resSingle.allowed, false, '单候选未绑定任务回执时也禁止按 mtime 推测归属');
+    assert.equal(resSingle.code, 'resend_unbound_artifact');
 
-    const resA = verifyGeneratedImageResend({
+    // 多用户并发同样禁止
+    authorizeGeneratedImageTask({ key: 'qq:group:888', requesterUserId: '202', conversationId: 'conv_conc', now: now - 1000 });
+    const resMulti = verifyGeneratedImageResend({
       file: imgFile,
       key: 'qq:group:888',
       requesterUserIds: ['202'],
@@ -394,13 +406,23 @@ test('Issue #165 补齐: 群聊并发多用户未绑定成图禁止按 mtime 推
       conversationId: 'conv_conc',
       now,
     });
-    assert.equal(resA.allowed, false, '存在多位群成员并发活跃任务时，未绑定图片禁止按 mtime 推测归属');
-    assert.equal(resA.code, 'resend_unbound_artifact');
-    assert.match(resA.error, /并发/);
+    assert.equal(resMulti.allowed, false);
+    assert.equal(resMulti.code, 'resend_unbound_artifact');
+    assert.match(resMulti.error, /禁止按时间推测补发/);
   } finally {
     clearGeneratedImageTasksForTest();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('Issue #255 补齐: 定向 onMessage 斜杠转发完整调用 writeExtensionHistory 落库', () => {
+  const handlerSrc = fs.readFileSync(path.join(process.cwd(), 'src/bridge/incoming-command-and-chat-handler.js'), 'utf8');
+  const idx = handlerSrc.indexOf('const onMsgSlash = resolveOnMessagePluginSlash(');
+  assert.ok(idx > 0);
+  const slice = handlerSrc.slice(idx, idx + 2400);
+  assert.match(slice, /onlyPluginIds:\s*\[onMsgSlash\.extensionId\]/);
+  assert.match(slice, /writeExtensionHistory\(effectiveTargetedHistory/);
+  assert.match(slice, /targetedHook\?\.historyRecords/);
 });
 
 test('Issue #256 补齐: release.yml 包含 checks:read 权限与目标 tag CI 全绿发布门禁', () => {
