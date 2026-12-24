@@ -1390,6 +1390,18 @@ for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 
     if (ev) ev.__v2AutoSaveHandled = true;
     if (typeof window !== 'undefined' && (window.__qzHydratingForm || window.__v2HydratingForm)) return;
     if (!__qzFormHydrated || document.getElementById('section-v2-qzone')?.hidden) return;
+    if (id === 'qzLinkStudioSelfie') {
+      const modeEl = document.getElementById('qzPostImageMode');
+      const chkEl = document.getElementById('qzLinkStudioSelfie');
+      if (modeEl && chkEl) {
+        if (!chkEl.checked) modeEl.value = 'none';
+        else if (modeEl.value === 'none') modeEl.value = 'dynamic';
+      }
+    } else if (id === 'qzPostImageMode') {
+      const modeEl = document.getElementById('qzPostImageMode');
+      const chkEl = document.getElementById('qzLinkStudioSelfie');
+      if (modeEl && chkEl) chkEl.checked = modeEl.value !== 'none';
+    }
     if (id === 'qzManualCookie' && !__qzCookieDirty) return;
     if (__qzAutoSaveTimer) clearTimeout(__qzAutoSaveTimer);
     __qzAutoSaveTimer = setTimeout(() => {

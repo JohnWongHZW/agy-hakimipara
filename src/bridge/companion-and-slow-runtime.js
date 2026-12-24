@@ -815,8 +815,10 @@ export function createCompanionAndSlowRuntime({
     return '';
   }
 
-  async function resolveDynamicQzoneImages({ qCfg, content = '', imagePrompt = '', slot = {}, studioText = '', roleName = '' } = {}) {
-    const mode = String(qCfg?.postImageMode || (qCfg?.linkStudioSelfie === false ? 'none' : 'dynamic')).toLowerCase();
+  async function resolveDynamicQzoneImages({ qCfg, content = '', imagePrompt = '', forceDynamic = false, slot = {}, studioText = '', roleName = '' } = {}) {
+    const mode = forceDynamic
+      ? 'dynamic'
+      : String(qCfg?.postImageMode || (qCfg?.linkStudioSelfie === false ? 'none' : 'dynamic')).toLowerCase();
     if (mode === 'none') return [];
     if (mode === 'selfie') {
       if (typeof resolveSelfAvatarPath === 'function') {
@@ -828,7 +830,9 @@ export function createCompanionAndSlowRuntime({
       return [];
     }
     if (mode === 'dynamic') {
-      const studioCfg = getCfg()?.studioImage || {};
+      const studioCfg = (typeof refImageStore?.getStudioConfig === 'function'
+        ? refImageStore.getStudioConfig({ maskSecret: false })
+        : null) || getCfg()?.studioImage || {};
       const useComfy = studioCfg?.provider === 'comfyui' && Boolean(studioCfg.comfyuiBaseUrl);
       const useOpenAi = studioCfg?.provider === 'openai-compat' && Boolean(studioCfg.apiKey);
       const useCodex = !useComfy && !useOpenAi && Boolean(resolveCodexBinary());
