@@ -151,7 +151,7 @@ export function createSocialV2CoreRoutes(ctx) {
       const selfInfo = {
         nickname: ctx.selfDisplayName || null,
         userId: ctx.selfUserId || null,
-        line: ctx.selfIdentityTextV2().trim() || null
+        line: ctx.selfIdentityTextV2(key).trim() || null
       };
       if (section === 'role') {
         sendJson({

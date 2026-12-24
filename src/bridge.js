@@ -825,6 +825,7 @@ async function main() {
     log,
   });
 
+  let getCachedGroupMemberNameRef = null;
   const {
     activeSendChainStore, lastSendFailed, sendChains, sendChainKey, sendChainFor, rememberSendChain,
     resetSendChain, redactKnownTokensOnly, trySendGroupForward, sendToQQ, lastSendSucceeded,
@@ -846,7 +847,7 @@ async function main() {
     getSelfUserId: () => selfUserId,
     getSelfDisplayName: () => selfDisplayName,
     getSelfNickname: () => selfNickname,
-    getCachedSelfGroupCard: (k) => (typeof getCachedGroupMemberName === 'function' ? getCachedGroupMemberName(k, selfUserId) : ''),
+    getCachedSelfGroupCard: (k) => (typeof getCachedGroupMemberNameRef === 'function' ? getCachedGroupMemberNameRef(k, selfUserId) : ''),
     hasKnownTokenFragment, redactSensitiveText, canonicalV2Key, allowed, isOwnerQqSessionKey, isOwnerChatSessionKey,
     isOwnerPrivateSessionKey, getOwnerInteropContext,
     rememberSelfSentMessageId: (k, id) => rememberSelfSentMessageId(k, id),
@@ -1174,12 +1175,19 @@ async function main() {
   } = createGroupMemberAndReplyResolver({
     getBotForKey: (k) => getBotForKey(k), segmentsToText, extractMediaFromSegments, rememberSeenForwardIds, log,
   });
+  getCachedGroupMemberNameRef = getCachedGroupMemberName;
   const getGroupNameByKey = (sessionKey) => {
     const parsed = parsePlatformKey(sessionKey);
     if (!parsed || parsed.kind !== 'group') return '';
+    const targetPlatform = parsed.platform === 'wechat' ? 'wechat' : 'qq';
     const groups = Array.isArray(memContactsCache?.groups) ? memContactsCache.groups : [];
-    const hit = groups.find((g) => String(g?.group_id ?? g?.id ?? '') === String(parsed.id));
-    return String(hit?.group_name ?? hit?.name ?? '').trim();
+    const hit = groups.find((g) => {
+      if (!g) return false;
+      const gp = g.platform === 'wechat' ? 'wechat' : 'qq';
+      return gp === targetPlatform && String(g.group_id ?? g.id ?? '') === String(parsed.id);
+    });
+    const rawName = String(hit?.group_name ?? hit?.name ?? '').trim();
+    return targetPlatform === 'wechat' ? rawName.replace(/^\[微信\]\s*/, '').trim() : rawName;
   };
   extGroupReaders = { name: resolveGroupMemberNamePublic, list: listGroupMembersPublic };
 
@@ -1196,6 +1204,7 @@ async function main() {
     getSocialV2: () => socialV2,
     getSelfUserId: () => selfUserId,
     getSelfDisplayName: () => selfDisplayName,
+    getWechatSelfName: () => String(wechatHealth?.nickname || cfg.wechat?.selfName || '').trim(),
     getCachedSelfGroupCard: (k) => getCachedGroupMemberName(k, selfUserId),
     getGroupNameByKey,
     getBot: () => bot,

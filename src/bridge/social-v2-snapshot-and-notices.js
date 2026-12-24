@@ -14,6 +14,7 @@ export function createSnapshotAndNoticesRuntime({
   getSocialV2,
   getSelfUserId,
   getSelfDisplayName,
+  getWechatSelfName = null,
   getCachedSelfGroupCard = null,
   getGroupNameByKey = null,
   getBot,
@@ -1109,14 +1110,31 @@ export function createSnapshotAndNoticesRuntime({
   }
 
   function selfIdentityTextV2(key = '') {
-    const name = String(getSelfDisplayName() || '').trim();
-    const id = String(getSelfUserId() || '').trim();
+    const parsedKey = key && typeof parsePlatformKey === 'function' ? parsePlatformKey(key) : null;
+    const isWechat = parsedKey?.platform === 'wechat' || String(key || '').trim().toLowerCase().startsWith('wechat:');
     const isGroup = Boolean(key) && isGroupSessionKey(key);
-    const groupCard = isGroup && typeof getCachedSelfGroupCard === 'function'
-      ? String(getCachedSelfGroupCard(key) || '').trim()
-      : '';
     const groupName = isGroup && typeof getGroupNameByKey === 'function'
       ? String(getGroupNameByKey(key) || '').trim()
+      : '';
+    if (isWechat) {
+      const wxName = String(
+        (typeof getWechatSelfName === 'function' ? getWechatSelfName() : '')
+        || wechatHealth?.nickname
+        || getCfg?.()?.wechat?.selfName
+        || getSelfDisplayName()
+        || ''
+      ).trim();
+      if (!wxName && !groupName) return '';
+      if (!wxName) {
+        return `【你的身份】当前所在微信群是「${groupName}」；被 @、被叫到你的昵称、或引用你的消息，指的都是你 —— 不要当成别人。\n\n`;
+      }
+      const groupPrefix = groupName ? `当前微信群「${groupName}」中，` : '';
+      return `【你的身份】${groupPrefix}你在微信上的昵称是「${wxName}」。消息里出现「@${wxName}」、有人叫「${wxName}」、或引用你的消息，指的都是你 —— 不要当成别人。\n\n`;
+    }
+    const name = String(getSelfDisplayName() || '').trim();
+    const id = String(getSelfUserId() || '').trim();
+    const groupCard = isGroup && typeof getCachedSelfGroupCard === 'function'
+      ? String(getCachedSelfGroupCard(key) || '').trim()
       : '';
     if (!name && !id && !groupCard) return '';
     const idText = id ? `（QQ ${id}）` : '';
