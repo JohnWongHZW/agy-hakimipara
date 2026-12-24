@@ -17,8 +17,10 @@ import {
   searchQqFaces,
 } from '../src/qq-faces.js';
 import {
+  compactModelData,
   compactModelMessage,
   normalizeLongMessageFoldConfig,
+  serializeModelData,
 } from '../src/qq-model-view.js';
 import { parseIncomingMessageSegments } from '../src/bridge/bootstrap-fs-and-lock.js';
 import { createBurstAndV2Sender } from '../src/bridge/burst-and-v2-sender.js';
@@ -500,4 +502,77 @@ test('Issue #238: Whale 微信 4.x 懒加载媒体、语音/视频/文章/合并
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Audit fixes (#237/#238/#239): compactModelData 透传折叠与码点安全截断、forward.items 兼容、联动群 [微信] 前缀匹配与群名片回退', () => {
+  // 1. #237 compactModelData / serializeModelData 透传 longMessageFold 和 isOwnerPrivate + Emoji 代理对安全截断
+  const foldCfg = normalizeLongMessageFoldConfig({ enabled: true, thresholdChars: 220, previewChars: 40, exemptOwnerPrivate: true });
+  const emojiMsg = { seq: 1, sender: 'A', text: 'a'.repeat(39) + '😀' + 'x'.repeat(240), time: 1700000000000 };
+  const compacted = compactModelData({ messages: [emojiMsg] }, { longMessageFold: foldCfg, isOwnerPrivate: false, now: 1700000005000 });
+  assert.equal(compacted.messages[0].folded, true);
+  assert.equal(compacted.messages[0].text, `${'a'.repeat(39)}😀…`, 'previewChars=40 不应将 😀 代理对腰斩');
+  const serialized = JSON.parse(serializeModelData({ messages: [emojiMsg] }, { longMessageFold: foldCfg, isOwnerPrivate: true, now: 1700000005000 }));
+  assert.equal(serialized.messages[0].folded, undefined, 'isOwnerPrivate=true 应透传并豁免折叠');
+
+  // 2. #238 ingestWhaleInboundForward 兼容 forward.items 与嵌套 forward.items
+  const fwdStore = new Map();
+  const seenFwd = new Map();
+  const fwdRes = ingestWhaleInboundForward({
+    body: {
+      forward: {
+        id: 'items1',
+        title: '群聊记录',
+        items: [
+          { sender: '甲', text: '第一条' },
+          { sender: '乙', forward: { title: '内层记录', items: [{ sender: '丙', text: '内层内容' }] } },
+        ],
+      },
+    },
+    sessionKey: 'wechat:group:1',
+    whaleForwardStore: fwdStore,
+    seenForwardIds: seenFwd,
+  });
+  assert.ok(fwdRes?.forwardId);
+  const storedOuter = fwdStore.get(fwdRes.forwardId);
+  assert.equal(storedOuter.messages.length, 2);
+  const nestedSeg = storedOuter.messages[1].message.find((s) => s.type === 'forward');
+  assert.ok(nestedSeg?.data?.id && fwdStore.has(nestedSeg.data.id), '嵌套 forward.items 也应入库');
+  assert.equal(fwdStore.get(nestedSeg.data.id).messages[0].raw_message, '内层内容');
+
+  // 3. #239 inspectLinkedGroupDiagnostics 剥离 [微信] 前缀匹配候选联系人
+  const diag = inspectLinkedGroupDiagnostics({
+    linkedGroups: [],
+    identityLinks: [],
+    friends: [
+      { id: '123456', platform: 'qq', nickname: '小明', remark: '' },
+      { id: '900001', platform: 'wechat', nickname: '[微信] 小明', remark: '', wechatId: 'wx_xiaoming' },
+      { id: '234567', platform: 'qq', nickname: '路人甲', remark: '老王' },
+      { id: '900002', platform: 'wechat', nickname: '[微信] 王五', remark: '[微信] 老王', wechatId: 'wx_laowang' },
+    ],
+  });
+  assert.equal(diag.candidateMatches.length, 2);
+  assert.ok(diag.candidateMatches.some((c) => c.qqUserId === '123456' && c.displayName === '小明' && c.matchedBy === '同名昵称'));
+  assert.ok(diag.candidateMatches.some((c) => c.qqUserId === '234567' && c.displayName === '老王' && c.matchedBy === '同名备注'));
+
+  // 4. #239 resolveLinkedGroupMemberAlias 在无好友备注时回退到 lookupGroupCard（fromPrivateRemark=false）
+  for (const prio of ['qq_remark_then_wx', 'wx_remark_then_qq', 'card_only']) {
+    const alias = resolveLinkedGroupMemberAlias({
+      pOwner: '123456',
+      rule: {
+        sourceScope: 'qq:group:10',
+        targetScope: 'wechat:group:20',
+        aliasNotePriority: prio,
+        memberAliases: [{ qqUserId: '123456', wxUserId: '900001', note: '' }],
+      },
+      lookupFriendRemark: () => '',
+      lookupGroupCard: () => '[微信] 小明群名片',
+    });
+    assert.equal(alias.note, '小明群名片', `${prio} 无备注时应回退到群名片并剥离 [微信] 前缀`);
+    assert.equal(alias.fromPrivateRemark, false);
+  }
+
+  // 5. bridge.js 接线检查：lookupGroupCard 已接入且使用 ref 防 TDZ
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src/bridge.js'), 'utf8');
+  assert.match(bridgeSrc, /lookupGroupCard:\s*lookupCachedGroupCard/);
+  assert.match(bridgeSrc, /let getCachedGroupMemberNameRef = null;/);
 });

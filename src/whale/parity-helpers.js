@@ -197,7 +197,9 @@ export function ingestWhaleInboundForward({
   const fwdRaw = body?.forward && typeof body.forward === 'object' ? body.forward : null;
   const rawNodes = Array.isArray(fwdRaw?.messages)
     ? fwdRaw.messages
-    : (Array.isArray(body?.forward_messages) ? body.forward_messages : []);
+    : (Array.isArray(fwdRaw?.items)
+      ? fwdRaw.items
+      : (Array.isArray(body?.forward_messages) ? body.forward_messages : []));
   if (!rawNodes.length) return null;
 
   const cleanRawId = String(fwdRaw?.id ?? body?.forward_id ?? '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48);
@@ -273,7 +275,10 @@ export function ingestWhaleInboundForward({
     }
 
     const hasNestedFwd = _depth < 3 && (
-      (n?.forward && typeof n.forward === 'object' && Array.isArray(n.forward.messages) && n.forward.messages.length > 0)
+      (n?.forward && typeof n.forward === 'object' && (
+        (Array.isArray(n.forward.messages) && n.forward.messages.length > 0)
+        || (Array.isArray(n.forward.items) && n.forward.items.length > 0)
+      ))
       || (Array.isArray(n?.forward_messages) && n.forward_messages.length > 0)
     );
     if (hasNestedFwd) {

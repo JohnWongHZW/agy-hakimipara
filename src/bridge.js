@@ -645,6 +645,40 @@ async function main() {
     });
     return hit ? String(hit.remark || '').trim() : '';
   };
+  let getCachedGroupMemberNameRef = null;
+  const lookupCachedGroupCard = (uid, matched, rule) => {
+    const scopes = [rule?.sourceScope, rule?.targetScope].filter(Boolean);
+    const qqUid = String(matched?.qqUserId || '').trim();
+    const wxUid = String(matched?.resolvedWxUid || matched?.wxUserId || '').trim();
+    if (typeof getCachedGroupMemberNameRef === 'function') {
+      for (const sc of scopes) {
+        const isWxScope = String(sc).startsWith('wechat:');
+        const candIds = [...new Set([isWxScope ? wxUid : qqUid, String(uid || '').trim()].filter(Boolean))];
+        for (const cid of candIds) {
+          const card = String(getCachedGroupMemberNameRef(sc, cid) || '').trim();
+          if (card) return isWxScope ? card.replace(/^\[微信\]\s*/, '').trim() : card;
+        }
+      }
+    }
+    const pool = [
+      ...(Array.isArray(memContactsCache?.friends) ? memContactsCache.friends : []),
+      ...(Array.isArray(state?.contacts?.friends) ? state.contacts.friends : []),
+    ];
+    for (const [plat, candId] of [['qq', qqUid], ['wechat', wxUid], ['qq', String(uid || '').trim()], ['wechat', String(uid || '').trim()]]) {
+      if (!candId) continue;
+      const hit = pool.find((f) => {
+        if (!f) return false;
+        const fp = f.platform === 'wechat' ? 'wechat' : 'qq';
+        return fp === plat && String(f.id ?? f.user_id ?? '').trim() === candId;
+      });
+      if (hit) {
+        const rawNick = String(hit.nickname || hit.name || '').trim();
+        const cleanNick = plat === 'wechat' ? rawNick.replace(/^\[微信\]\s*/, '').trim() : rawNick;
+        if (cleanNick) return cleanNick;
+      }
+    }
+    return '';
+  };
   const sqliteMemory = createSqliteMemoryEngine({
     stateDir: STATE_DIR,
     affectionConfig: cfg.socialV2?.affection,
@@ -657,6 +691,7 @@ async function main() {
     getIdentityLinks: () => getResolvedIdentityLinks({ includeUnresolved: false }),
     resolveWechatUid: (raw) => resolveWechatUid(raw),
     lookupFriendRemark: lookupCachedFriendRemark,
+    lookupGroupCard: lookupCachedGroupCard,
     getMoodState: () => (typeof companionState !== 'undefined' ? companionState?.getState?.() : null), getRoleText: (sc) => roleHintForMode(sc), getRoleName: (sc) => resolveSessionRole(sc),
     log,
   });
