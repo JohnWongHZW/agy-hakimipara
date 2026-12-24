@@ -1331,11 +1331,22 @@ export function createIncomingCommandAndChatHandler({
       };
       if (plainContent.startsWith('/')) {
         const scopedExt = resolveScopedExtensionCommand(plainContent, extensionManager);
-        if (scopedExt && typeof extensionManager.testCommand === 'function') {
-          const scopedRes = await extensionManager.testCommand(scopedExt.extensionId, scopedExt.innerCommand, extCtx);
-          if (scopedRes?.ok && scopedRes.handled) {
+        if (scopedExt && typeof extensionManager.runCommand === 'function') {
+          const scopedRes = await extensionManager.runCommand(
+            scopedExt.innerCommand,
+            extCtx,
+            { replySource: ticket.replySource, admitEpoch: ticket.admitEpoch, extensionId: scopedExt.extensionId },
+          );
+          if (scopedRes?.handled) {
             if (scopedRes.reply) await sendToQQ(key, scopedRes.reply);
-            appendActivity?.(`${key} [ext:${scopedExt.extensionId}] 定向消歧指令：${formatExtActivity(plainContent, 60)}`);
+            if (scopedRes.recordToHistory === true) {
+              writeExtensionHistory(
+                [{ extensionId: scopedRes.extensionId || scopedExt.extensionId, reply: scopedRes.reply, historySummary: scopedRes.historySummary }],
+                { includeUserMessage: scopedRes.recordUserMessage !== false },
+              );
+            }
+            const scopedSummary = formatExtActivity(scopedRes.historySummary || scopedRes.reply, 60);
+            appendActivity?.(`${key} [ext:${scopedRes.extensionId || scopedExt.extensionId}] 定向消歧指令：${formatExtActivity(plainContent, 60)}${scopedSummary ? ` -> ${scopedSummary}` : ''}`);
             return;
           }
         }
@@ -1424,7 +1435,7 @@ export function createIncomingCommandAndChatHandler({
       }
     }
     const rewrittenBuiltinSlash = rewriteUnifiedSlashForBuiltin(plainContent, cfg);
-    if (plainContent.startsWith('/') && !isOwner && !isBuiltinIdiomSlash && !rewrittenBuiltinSlash) {
+    if (plainContent.startsWith('/') && !isOwner && !isBuiltinIdiomSlash && !isBuiltinVideoSlash && !rewrittenBuiltinSlash) {
       flushDeferredExtHistory();
       log(`忽略非管理员斜杠命令 ${key}`);
       return;
@@ -1864,7 +1875,7 @@ export function createIncomingCommandAndChatHandler({
 
       // 先探测是否命中求真；若用户引用了更早历史消息且 280ms 入站预算内超时未取到引用详情，在主动求真分支放宽至 1800ms 二次补取
       let fcTrigger = detectFactCheckTrigger({
-        plainContent,
+        plainContent: effectiveBuiltinText,
         textContent: effFcTextContent,
         hasForward: effFcForwardIds.length > 0,
         hasMedia: effFcMediaList.length > 0,
@@ -1912,7 +1923,7 @@ export function createIncomingCommandAndChatHandler({
               effFcTextContent = effFcTextContent.replace('[引用消息]', `[引用 ${qParts.join('：')}]`);
             }
             fcTrigger = detectFactCheckTrigger({
-              plainContent,
+              plainContent: effectiveBuiltinText,
               textContent: effFcTextContent,
               hasForward: effFcForwardIds.length > 0,
               hasMedia: effFcMediaList.length > 0,

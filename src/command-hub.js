@@ -220,7 +220,11 @@ export function handleGlobalHelpCommand(plainContent, { cfg = null, extensionMan
       lines.push(`\n【${groupName}】`);
       for (const { mod, cmd } of items) {
         const aliasHint = cmd.aliases.length ? `（兼容：${cmd.aliases.join(' / ')}）` : '';
-        const conflictHint = cmd.hasConflict ? ` [重名可用 /${mod.id} ${stripLeadingPrefix(cmd.cmd)}]` : '';
+        const conflictHint = cmd.hasConflict
+          ? (mod.builtin
+            ? (cmd.cmd !== cmd.recommended ? ` [宿主内置可用 ${cmd.cmd}]` : ' [宿主内置命令]')
+            : ` [重名可用 /${mod.id} ${stripLeadingPrefix(cmd.cmd)}]`)
+          : '';
         const permHint = cmd.ownerOnly ? ' [管理]' : '';
         lines.push(`• ${cmd.recommended}${aliasHint}${permHint} — ${cmd.desc || mod.name}${conflictHint}`);
       }
@@ -273,7 +277,11 @@ export function handleGlobalHelpCommand(plainContent, { cfg = null, extensionMan
         cmd.desc ? `• 说明：${cmd.desc}` : '',
         cmd.aliases.length ? `• 兼容别名：${cmd.aliases.join('、')}` : '',
         `• 适用场景：${formatScopeTag(cmd.scope)} | 权限：${formatOwnerTag(cmd.ownerOnly)}`,
-        cmd.hasConflict ? `• 重名消歧：/${mod.id} ${stripLeadingPrefix(cmd.cmd)}` : '',
+        cmd.hasConflict
+          ? (mod.builtin
+            ? (cmd.cmd !== cmd.recommended ? `• 宿主内置别名：${cmd.cmd}` : '• 说明：此命令为宿主内置命令')
+            : `• 重名消歧：/${mod.id} ${stripLeadingPrefix(cmd.cmd)}`)
+          : '',
       ].filter(Boolean);
       return parts.join('\n');
     });
@@ -315,6 +323,15 @@ export function rewriteUnifiedSlashForBuiltin(plainContent, cfg = null) {
     if (mapped) return `${mapped}${tail}`;
   }
 
+  // 3) /求真、/基米求真 -> 基米求真（兼容 at_only 群显式前缀触发）
+  if (v2.factCheck?.enabled === true) {
+    const fcM = /^\/(?:求真|基米求真)(?:\s+([\s\S]*))?$/u.exec(raw);
+    if (fcM) {
+      const sub = String(fcM[1] || '').trim();
+      return sub ? `基米求真 ${sub}` : '基米求真';
+    }
+  }
+
   return null;
 }
 
@@ -345,10 +362,11 @@ export function resolveScopedExtensionCommand(plainContent, extensionManager) {
 
   const normalizedCmd = cmdPart.startsWith('/') ? cmdPart : `/${cmdPart}`;
   const cmds = Array.isArray(hit.commands) ? hit.commands : [];
-  if (!cmds.includes(normalizedCmd)) return null;
+  const matchedCmd = cmds.find((c) => String(c || '').toLowerCase() === normalizedCmd.toLowerCase());
+  if (!matchedCmd) return null;
   return {
     extensionId: hit.id,
-    innerCommand: `${normalizedCmd}${restPart}`,
+    innerCommand: `${matchedCmd}${restPart}`,
   };
 }
 
