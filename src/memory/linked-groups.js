@@ -139,6 +139,10 @@ export function resolveLinkedGroupPeers(scopeStr, linkedGroups, expandQqCompatib
   return peers;
 }
 
+function stripWechatDisplayPrefix(s) {
+  return String(s ?? '').replace(/^\[微信\]\s*/, '').trim();
+}
+
 export function resolveLinkedGroupMemberAlias({
   pOwner,
   rule,
@@ -213,8 +217,14 @@ export function resolveLinkedGroupMemberAlias({
     if (picked) {
       return { ...matched, note: picked.slice(0, 40), fromPrivateRemark: true };
     }
+    if (typeof lookupGroupCard === 'function') {
+      const card = stripWechatDisplayPrefix(lookupGroupCard(uid, matched, rule));
+      if (card) {
+        return { ...matched, note: card.slice(0, 40), fromPrivateRemark: false };
+      }
+    }
   } else if (priority === 'card_only' && typeof lookupGroupCard === 'function') {
-    const card = String(lookupGroupCard(uid, matched, rule) || '').trim();
+    const card = stripWechatDisplayPrefix(lookupGroupCard(uid, matched, rule));
     if (card) {
       return { ...matched, note: card.slice(0, 40), fromPrivateRemark: false };
     }
@@ -271,8 +281,10 @@ export function inspectLinkedGroupDiagnostics({
     const uid = String(f.id ?? f.user_id ?? '').trim();
     if (!uid) continue;
     const plat = f.platform === 'wechat' ? 'wechat' : 'qq';
-    const remark = String(f.remark || '').trim();
-    const nick = String(f.nickname || f.name || '').trim();
+    const rawRemark = String(f.remark || '').trim();
+    const rawNick = String(f.nickname || f.name || '').trim();
+    const remark = plat === 'wechat' ? stripWechatDisplayPrefix(rawRemark) : rawRemark;
+    const nick = plat === 'wechat' ? stripWechatDisplayPrefix(rawNick) : rawNick;
     if (plat === 'qq') {
       if (!/^\d{4,20}$/.test(uid) || boundQq.has(uid)) continue;
       for (const [tag, kind] of [[remark, 'remark'], [nick, 'nickname']]) {

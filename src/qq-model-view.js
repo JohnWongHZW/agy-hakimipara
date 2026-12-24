@@ -166,7 +166,8 @@ export function compactModelMessage(message, opts = {}) {
     const cleanSource = sanitizeUntrustedText(rawSource);
     const fullLen = Math.max(rawFullChars, rawSource.length, cleanSource.length);
     if (!exemptByOwner && !exemptByDirect && fullLen >= foldCfg.thresholdChars) {
-      result.text = `${cleanSource.slice(0, foldCfg.previewChars)}…`;
+      const preview = Array.from(cleanSource).slice(0, foldCfg.previewChars).join('');
+      result.text = `${preview}…`;
       delete result.plain;
       delete result.tail;
       result.folded = true;
@@ -208,7 +209,7 @@ export function compactModelData(data, opts = {}) {
   if (!isRecord(data)) return data;
   // 一次序列化只取一次 now：同一批消息的 ago 必须彼此可比（否则跨分钟边界会自相矛盾）。
   const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
-  const inner = { now };
+  const inner = { ...opts, now };
   return Object.fromEntries(Object.entries(data).map(([key, value]) => [
     key,
     (key === 'messages' || key === 'newMessages') && Array.isArray(value)

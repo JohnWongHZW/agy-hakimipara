@@ -521,7 +521,8 @@ export function createWhaleWeChatAdapter({
     const inboundImages = extractInboundWebhookImages(body, { isLoopback, maxCount: 3 });
     const inboundRich = extractAndStageWhaleInboundRichMedia({ body, stateDir, isLoopback });
     const inboundArticle = extractWhaleInboundArticle(body);
-    const hasForwardInput = Array.isArray(body?.forward?.messages) && body.forward.messages.length > 0
+    const hasForwardInput = (Array.isArray(body?.forward?.messages) && body.forward.messages.length > 0)
+      || (Array.isArray(body?.forward?.items) && body.forward.items.length > 0)
       || (Array.isArray(body?.forward_messages) && body.forward_messages.length > 0);
     const extraSummaryParts = [
       ...inboundRich.summaryTags,
