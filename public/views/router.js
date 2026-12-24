@@ -2674,6 +2674,26 @@ window.setConsoleDevMode = function setConsoleDevMode(enabled, opts = {}) {
 
 const searchInput = document.getElementById('consoleSearch');
 const searchResults = document.getElementById('searchResults');
+if (searchResults && searchResults.parentElement !== document.body) {
+  document.body.appendChild(searchResults);
+}
+function positionConsoleSearchResults() {
+  if (!searchResults || !searchInput) return;
+  const anchor = searchInput.closest('.search-wrap') || searchInput;
+  const rect = anchor.getBoundingClientRect();
+  if (!rect || rect.width <= 0) return;
+  const maxW = Math.min(rect.width, Math.max(260, window.innerWidth - 24));
+  const left = Math.max(12, Math.min(rect.left, window.innerWidth - maxW - 12));
+  searchResults.style.position = 'fixed';
+  searchResults.style.top = `${Math.round(rect.bottom + 8)}px`;
+  searchResults.style.left = `${Math.round(left)}px`;
+  searchResults.style.right = 'auto';
+  searchResults.style.width = `${Math.round(maxW)}px`;
+  searchResults.style.zIndex = '90';
+}
+window.addEventListener('resize', () => {
+  if (isConsoleSearchOpen()) positionConsoleSearchResults();
+}, { passive: true });
 const featureIndex = [];
 document.querySelectorAll('section[data-page]').forEach(section => {
   if (section.style.display === 'none') return;
@@ -2947,6 +2967,7 @@ searchInput.addEventListener('input', () => {
     });
     searchResults.append(button);
   });
+  positionConsoleSearchResults();
   if (popCtrl && typeof popCtrl.open === 'function') {
     popCtrl.open(searchResults, searchInput);
   } else {
@@ -2981,7 +3002,9 @@ searchInput.addEventListener('keydown', event => {
     if (event.key === 'Enter') target.click();
   }
 });
-document.addEventListener('click', event => { if (!event.target.closest('.search-wrap')) closeConsoleSearch(); });
+document.addEventListener('click', event => {
+  if (!event.target.closest('.search-wrap') && !(searchResults && searchResults.contains(event.target))) closeConsoleSearch();
+});
 searchResults.addEventListener('keydown', event => {
   if (event.key === 'Escape') { closeConsoleSearch(); searchInput.focus(); return; }
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
