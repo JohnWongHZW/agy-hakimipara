@@ -1008,18 +1008,19 @@ export function createExtensionManager({
     }
   }
 
-  function runCommand(text, ctx = {}, { replySource, admitEpoch } = {}) {
+  function runCommand(text, ctx = {}, { replySource, admitEpoch, extensionId = '' } = {}) {
     subscriptions.reset(admitEpoch != null ? { admitEpoch } : undefined);
-    return trackWait('command', () => dispatchCommand(text, ctx, replySource));
+    return trackWait('command', () => dispatchCommand(text, ctx, replySource, extensionId));
   }
 
-  async function dispatchCommand(text, ctx, replySource) {
+  async function dispatchCommand(text, ctx, replySource, targetExtensionId = '') {
     await servingBarrier;
     const raw = String(text ?? '').trim();
     if (!raw.startsWith('/')) return { handled: false };
+    const cleanTargetId = String(targetExtensionId || '').trim();
     const [cmdToken, ...restParts] = raw.split(/\s+/);
     const hasActiveCandidate = () => [...registry.values()].some(
-      (rec) => !rec.loadFailed && !disabledIds.has(rec.id) && Boolean(rec.commands?.[cmdToken]),
+      (rec) => !rec.loadFailed && !disabledIds.has(rec.id) && (!cleanTargetId || rec.id === cleanTargetId) && Boolean(rec.commands?.[cmdToken]),
     );
     if (!hasActiveCandidate()) {
       if (!pendingReloads.size) return { handled: false };
@@ -1027,14 +1028,18 @@ export function createExtensionManager({
       if (!hasActiveCandidate()) return { handled: false };
     }
 
-    const menuCatalog = hasMatchingMenuConsumer('commands', cmdToken) ? getMenuCatalog() : null;
+    const selected = cleanTargetId ? new Set([cleanTargetId]) : null;
+    const menuCatalog = hasMatchingMenuConsumer('commands', cmdToken, selected) ? getMenuCatalog() : null;
     ctx = { ...ctx, verifiedOwnerInput: verifiedOwnerInput(ctx, replySource) };
 
     if (useSandbox) {
       try {
         const res = await sandboxHost.runCommand(raw, {
           ctx,
-          configs: getMatchingConfigs('commands', cmdToken),
+          configs: cleanTargetId
+            ? { [cleanTargetId]: getConfig(cleanTargetId, { maskSecrets: false }) }
+            : getMatchingConfigs('commands', cmdToken),
+          only: Boolean(cleanTargetId),
           menuCatalog,
           disabledIds: [...disabledIds],
           timeoutMs: HOOK_TIMEOUT_MS,
@@ -1070,7 +1075,7 @@ export function createExtensionManager({
 
     const argsText = restParts.join(' ');
     for (const rec of registry.values()) {
-      if (rec.loadFailed || disabledIds.has(rec.id)) continue;
+      if (rec.loadFailed || disabledIds.has(rec.id) || (cleanTargetId && rec.id !== cleanTargetId)) continue;
       const handler = rec.commands?.[cmdToken];
       if (typeof handler !== 'function') continue;
       try {
