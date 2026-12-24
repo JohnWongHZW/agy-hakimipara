@@ -79,8 +79,9 @@ export function createQzoneRoutes(ctx) {
       );
       const actorRole = isOwnerCaller ? 'owner' : 'autonomous';
 
+      const isPublishAction = action === 'publish' || action === 'post';
       if (ctx.botPermissions && typeof ctx.botPermissions.evaluate === 'function') {
-        const isWriteAction = ['publish', 'like', 'comment', 'delete'].includes(action);
+        const isWriteAction = ['publish', 'post', 'like', 'comment', 'delete'].includes(action);
         if (isWriteAction || !isOwnerCaller) {
           const perm = ctx.botPermissions.evaluate({
             action: 'postQzone',
@@ -99,14 +100,15 @@ export function createQzoneRoutes(ctx) {
       }
 
       let publishBody = body;
-      if (action === 'publish' && typeof ctx.resolveDynamicQzoneImages === 'function') {
+      if (isPublishAction && typeof ctx.resolveDynamicQzoneImages === 'function') {
         const hasExplicitImgs = Array.isArray(body.imagePaths) && body.imagePaths.length > 0;
         const explicitPrompt = String(body.imagePrompt || '').trim();
-        if (!hasExplicitImgs && (explicitPrompt || qCfg.postImageMode === 'dynamic' || qCfg.postImageMode === 'gallery')) {
+        if (!hasExplicitImgs && (explicitPrompt || qCfg.postImageMode === 'dynamic' || qCfg.postImageMode === 'gallery' || qCfg.postImageMode === 'selfie')) {
           const dynImgs = await ctx.resolveDynamicQzoneImages({
             qCfg,
             content: String(body.content || ''),
             imagePrompt: explicitPrompt,
+            forceDynamic: Boolean(explicitPrompt),
           }).catch(() => []);
           if (dynImgs.length > 0) publishBody = { ...body, imagePaths: dynImgs };
         }
@@ -118,7 +120,7 @@ export function createQzoneRoutes(ctx) {
         actorRole,
         isAutonomous: !isOwnerCaller,
       });
-      if (out?.ok && action === 'publish') {
+      if (out?.ok && isPublishAction) {
         ctx.appendActivity?.(`QQ 空间发布说说：${String(out.content || '').slice(0, 40)}`);
       }
       sendJson(out, out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });

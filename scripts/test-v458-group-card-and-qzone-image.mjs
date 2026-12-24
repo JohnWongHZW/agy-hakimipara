@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -8,6 +9,7 @@ import { createSnapshotAndNoticesRuntime } from '../src/bridge/social-v2-snapsho
 import { createSendChainAndPromptQueue } from '../src/bridge/qq-send-chain-and-prompt-queue.js';
 import { DEFAULT_QZONE_CONFIG, normalizeQzoneConfig } from '../src/qzone-client.js';
 import { createCompanionAndSlowRuntime } from '../src/bridge/companion-and-slow-runtime.js';
+import { createQzoneRoutes } from '../src/routes/qzone.js';
 import { isGroupSessionKey, parsePlatformKey } from '../src/platform-key.js';
 
 test('Issue #246: 群聊身份提示词注入当前群名片与群名称，且名字唤醒识别群名片', async () => {
@@ -172,6 +174,158 @@ test('Issue #253: QQ 空间说说 postImageMode 配置归一化与图库按文�
     });
     assert.deepEqual(imgsNone, [], 'postImageMode=none 时不配图');
   } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Issue #253: resolveDynamicQzoneImages 读取 refImageStore.getStudioConfig，且 qzone 路由兼容 post/selfie/forceDynamic', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-qzone-cfg-'));
+  const stateDir = path.join(tmpRoot, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(path.join(tmpRoot, 'cat-workspace', 'codex-out'), { recursive: true });
+  const fakePng = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082', 'hex');
+  const selfImg = path.join(stateDir, 'self.png');
+  fs.writeFileSync(selfImg, fakePng);
+
+  let hitOpenAi = false;
+  const mockSrv = http.createServer((req, res) => {
+    hitOpenAi = true;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ b64_json: fakePng.toString('base64') }] }));
+  });
+  await new Promise((resolve) => mockSrv.listen(0, '127.0.0.1', resolve));
+  const port = mockSrv.address().port;
+
+  try {
+    const rt = createCompanionAndSlowRuntime({
+      extensionManager: null,
+      ROOT: tmpRoot,
+      CODE_ROOT: tmpRoot,
+      STATE_DIR: stateDir,
+      getCfg: () => ({ qzone: { enabled: true, postImageMode: 'dynamic' } }),
+      getState: () => ({}),
+      getCurrentMode: () => 'reserved2',
+      getSocialV2: () => ({ paused: false }),
+      getSelfDisplayName: () => '哈基米',
+      getSelfUserId: () => '469508057',
+      getSemanticAux: () => null,
+      getFetchMediaData: () => null,
+      proxyAwareFetch: fetch,
+      genericWakeCounter: { count: 0 },
+      genericChannelLocks: new Map(),
+      pendingNcmEventByKey: new Map(),
+      learnerSessions: new Map(),
+      learnerCollectors: new Map(),
+      waitLearnerTurn: async () => {},
+      ensureChatModel: async () => {},
+      currentRoleHintV2: () => '',
+      sharedMemory: null,
+      refImageStore: {
+        list: () => [],
+        getStudioConfig: ({ maskSecret } = {}) => ({
+          provider: 'openai-compat',
+          apiBaseUrl: `http://127.0.0.1:${port}/v1`,
+          apiKey: maskSecret ? '***' : 'test-key-local',
+          model: 'mock-image',
+        }),
+      },
+      runtimeDb: null,
+      slowWorkerPool: null,
+      sqliteMemory: null,
+      readRoleState: () => ({}),
+      readRoleContent: () => '',
+      readJsonSafe: () => ({}),
+      atomicWriteJson: () => {},
+      convKey: (k, id) => `qq:${k}:${id}`,
+      canonicalV2Key: (k) => k,
+      isSessionAllowedInCurrentMode: () => true,
+      ensureWakeableV2: async () => {},
+      getSocialV2State: () => ({}),
+      saveSocialV2State: () => {},
+      sendWakePromptV2: async () => {},
+      isSilentMarker: () => false,
+      hasKnownTokenFragment: () => false,
+      rememberProtectedCredential: () => {},
+      resolveSelfAvatarPath: () => selfImg,
+      redactKnownTokensOnly: (t) => t,
+      appendActivity: () => {},
+      log: () => {},
+    });
+    rt.stopQzoneAutoScheduler?.();
+    rt.agyDailySchedule?.stopAutoScheduler?.();
+    rt.autoHealWatchdog?.stop?.();
+
+    const dynRes = await rt.resolveDynamicQzoneImages({
+      qCfg: { postImageMode: 'none' },
+      content: '夜宵吃了烤串',
+      imagePrompt: '深夜路边摊烤串特写',
+      forceDynamic: true,
+    });
+    assert.equal(hitOpenAi, true, '应从 refImageStore.getStudioConfig 读取 OpenAI-compat 配置并实际调用生图');
+    assert.equal(dynRes.length, 1);
+    assert.ok(fs.existsSync(dynRes[0]));
+
+    // 路由层验证：action=post 走权限校验、selfie/forceDynamic 配图解析与活动日志
+    const permChecks = [];
+    const resolveCalls = [];
+    const execCalls = [];
+    const activities = [];
+    let allowPost = false;
+    let curPostImageMode = 'selfie';
+    const handle = createQzoneRoutes({
+      getCfg: () => ({ qzone: { enabled: true, postImageMode: curPostImageMode } }),
+      qzoneClient: {
+        executeAction: async (payload) => {
+          execCalls.push(payload);
+          return { ok: true, content: payload.content };
+        },
+      },
+      botPermissions: {
+        evaluate: (arg) => {
+          permChecks.push(arg);
+          return { allowed: allowPost, reason: 'denied' };
+        },
+      },
+      resolveDynamicQzoneImages: async (opts) => {
+        resolveCalls.push(opts);
+        return [selfImg];
+      },
+      appendActivity: (msg) => activities.push(msg),
+    });
+
+    const invokeRoute = async (body) => {
+      let out = null;
+      await handle(
+        { method: 'POST', headers: {} },
+        {},
+        new URL('http://127.0.0.1/api/qzone/agent/action'),
+        {
+          readBody: async () => body,
+          sendJson: (payload, status) => { out = { status, payload }; },
+        },
+      );
+      return out;
+    };
+
+    const denied = await invokeRoute({ action: 'post', content: '测试拒绝' });
+    assert.equal(denied.status, 403, 'action=post 必须经过 botPermissions 写操作权限校验');
+    assert.equal(permChecks.length, 1);
+
+    allowPost = true;
+    const okSelfie = await invokeRoute({ action: 'post', content: '测试自拍' });
+    assert.equal(okSelfie.status, 200);
+    assert.equal(resolveCalls.length, 1);
+    assert.equal(resolveCalls[0].forceDynamic, false);
+    assert.deepEqual(execCalls[0].imagePaths, [selfImg]);
+    assert.equal(activities.length, 1);
+
+    curPostImageMode = 'none';
+    const okForced = await invokeRoute({ action: 'publish', content: '雨夜咖啡', imagePrompt: '雨夜窗边热咖啡' });
+    assert.equal(okForced.status, 200);
+    assert.equal(resolveCalls[1].forceDynamic, true, '显式传入 imagePrompt 时应强制 dynamic 生图');
+    assert.deepEqual(execCalls[1].imagePaths, [selfImg]);
+  } finally {
+    await new Promise((resolve) => mockSrv.close(resolve));
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
