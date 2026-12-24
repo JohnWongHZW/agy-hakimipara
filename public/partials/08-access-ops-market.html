@@ -203,8 +203,8 @@
     <section id="section-remote-task" data-page="sessions" class="card span-all">
       <div class="card-head-unified">
         <div>
-          <h2>反重力远程派活（/agy · #agy）</h2>
-          <div class="meta">通过 QQ（<code>/agy</code>）或微信（<code>#agy</code>）异步派发桌面端完整权限任务，默认物理关闭。<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看远程派活安全机制" data-tip="关闭时彻底卸载 qq_remote_task 工具、清空预热池并吊销全部任务令牌；开启后仅放行主人与白名单管理员，支持 || 首泡流式回传与 #答 秒级拍板。">?</span></div>
+          <h2>反重力远程派活（/agy · /mt · #agy）</h2>
+          <div class="meta">支持单次派活、连续多轮对话桥、引用气泡免前缀续派/取消及主人私聊自然派活，默认物理关闭。<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看远程派活安全机制" data-tip="关闭时彻底卸载 qq_remote_task 工具、清空预热池与连续会话并吊销全部任务令牌；开启后仅放行主人与白名单管理员，支持 || 首泡流式回传与 #答 秒级拍板。">?</span></div>
         </div>
         <div class="card-head-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span class="pill b" id="rtStatusBadge">物理已关闭 · MCP 已卸载</span>
@@ -256,6 +256,15 @@
           </div>
         </div>
         <div id="rtTaskList" class="meta lg-inset-box u-mt-10">当前处于物理关闭状态。</div>
+        <details class="settings-group u-mt-10" id="rtUsageGuideDetails">
+          <summary>使用介绍与常用指令（单次派活 · 连续多轮 · 引用续派 · 私聊自然派活）</summary>
+          <div class="settings-content meta" style="line-height:1.7">
+            <div><b>1. 单次派活与续接（QQ 用 <code>/agy</code>，微信用 <code>#agy</code>）</b>：<code>/agy &lt;任务&gt;</code> 自动智能续接或新建；<code>/agy 新建 &lt;任务&gt;</code> 强制开新会话；<code>/agy 继续 T2 [补充]</code> 指定续接；<code>/agy 状态</code> / <code>/agy 取消 [T编号]</code> 查看或中止；可选 <code>--pro</code> / <code>--flash</code> / <code>--flash_lite</code>。</div>
+            <div><b>2. 连续多轮模式（原多轮对话桥已原生内置）</b>：<code>/mt &lt;任务&gt;</code> 开启连续会话（私聊开启后直接发普通消息即自动追问，发「结束」退出；群聊不劫持普通聊天）；<code>/mt-pause</code> 切回日常聊天且<b>不中断</b>后台任务（完成后自动通知）；<code>/mt-continue [追问]</code> 随时接回；<code>/mt-cancel</code> 中断本轮；<code>/mt-new</code> 轮换新会话；<code>/mt-end</code> 结束；<code>/mt-status</code> 看状态。</div>
+            <div><b>3. 引用气泡免前缀续派 / 取消</b>：直接引用任意远程任务气泡（含运行中任务）回复补充要求，自动排队续接原会话；引用回复「取消 / 别跑了」直接中止该任务。</div>
+            <div><b>4. 主人私聊对话自然派活</b>：和猫猫私聊时直接说「帮我让 AGY 后台查一下…」，猫猫会自动派发并在完成后将结果摘要带回私聊上下文（严格限制主人私聊，群聊与非主人硬拦截）。</div>
+          </div>
+        </details>
       </div>
     </section>
     <section id="section-join-requests" data-page="sessions" class="card span-all">
