@@ -8,6 +8,11 @@ export default {
   name: '示例 Ping 扩展',
   version: '1.0.0',
   description: '收到 /ping 时直接 0-Token 秒回 pong，支持控制台动态修改回复文案与试跑调试。',
+  // menuGroup 推荐从以下标准板块名选取：娱乐互动 / 实用工具 / 群管运维
+  menuGroup: '实用工具',
+  menuCommands: [
+    { cmd: '/ping', usage: '/ping', desc: '测试扩展 0-Token 响应', scope: 'all' },
+  ],
   settings: [
     { key: 'prefix', label: '回复前缀', type: 'text', default: 'pong!', description: '收到 /ping 时返回的开头文本' },
     { key: 'showSession', label: '附带会话标识', type: 'boolean', default: true },
@@ -37,6 +42,9 @@ export default {
 
 export function buildExtensionScaffoldFiles({ cleanId, cleanName, cleanDesc, cleanAuthor, modNorm }) {
   const cmdName = `/${cleanId}`;
+  const defaultMenuGroup = modNorm?.module === 'ops'
+    ? '群管运维'
+    : (modNorm?.module === 'behavior' ? '娱乐互动' : '实用工具');
   const manifest = {
     id: cleanId,
     name: cleanName,
@@ -46,6 +54,10 @@ export function buildExtensionScaffoldFiles({ cleanId, cleanName, cleanDesc, cle
     capsuleId: cleanId,
     capsuleLabel: cleanName,
     tags: [modNorm.moduleLabel],
+    menuGroup: defaultMenuGroup,
+    menuCommands: [
+      { cmd: cmdName, usage: `${cmdName} [参数]`, desc: cleanDesc, scope: 'all' },
+    ],
     author: cleanAuthor,
     license: 'MIT',
     api: 1,
@@ -65,6 +77,11 @@ export default {
   module: ${JSON.stringify(modNorm.module)},
   capsuleId: ${JSON.stringify(cleanId)},
   capsuleLabel: ${JSON.stringify(cleanName)},
+  // menuGroup 推荐统一使用：娱乐互动 / 实用工具 / 群管运维（2~6 字短分类，避免填长句简介）
+  menuGroup: ${JSON.stringify(defaultMenuGroup)},
+  menuCommands: [
+    { cmd: ${JSON.stringify(cmdName)}, usage: ${JSON.stringify(`${cmdName} [参数]`)}, desc: ${JSON.stringify(cleanDesc)}, scope: 'all' },
+  ],
   settings: [
     { key: 'prefix', label: '回复前缀', type: 'text', default: '[${cleanName}]', description: '命令回复前缀文本' },
   ],

@@ -641,6 +641,7 @@ export function createWhaleWeChatAdapter({
       extCtx: {
         platform: 'wechat',
         sessionKey,
+        kind: isGroup ? 'group' : 'private',
         isGroup,
         groupId: isGroup ? String(groupNumId) : '',
         userId: String(senderNumId),
@@ -668,10 +669,11 @@ export function createWhaleWeChatAdapter({
       log,
     });
     if (extInbound.handled) return extInbound.outcome;
+    const effectiveBuiltinText = extInbound.rewrittenBuiltinSlash || effectiveText;
 
     // ── 微信 4.x 0-Token 海豹（SealDice）跑团指令与短局桌游双端同权路由 ─────────
     const explicitAtSelf = Boolean(body.at_me === true || body.atMe === true);
-    if (trpgStore?.logs?.getActiveLog?.(sessionKey) && !/^[.。]\s*log\b/i.test(effectiveText)) {
+    if (trpgStore?.logs?.getActiveLog?.(sessionKey) && !/^[.。]\s*log\b/i.test(effectiveBuiltinText)) {
       try {
         trpgStore.logs.appendLine(sessionKey, {
           senderName,
@@ -682,9 +684,9 @@ export function createWhaleWeChatAdapter({
       } catch {}
     }
 
-    if (trpgStore && (effectiveText.startsWith('.') || effectiveText.startsWith('。') || (explicitAtSelf && /[.。]/.test(effectiveText)))) {
+    if (trpgStore && (effectiveBuiltinText.startsWith('.') || effectiveBuiltinText.startsWith('。') || (explicitAtSelf && /[.。]/.test(effectiveBuiltinText)))) {
       const trpgRes = handleTrpgCommand({
-        text: effectiveText,
+        text: effectiveBuiltinText,
         sessionKey,
         userId: String(senderNumId),
         senderName,
@@ -708,7 +710,7 @@ export function createWhaleWeChatAdapter({
         if (trpgRes.privateReply && isGroup) {
           try { enqueueAsyncTextMessage({ target: senderUpsert.record, text: trpgRes.privateReply }); } catch {}
         }
-        const pubText = String(trpgRes.publicReply || '').trim();
+        const pubText = String((!isGroup && trpgRes.privateReply) ? trpgRes.privateReply : (trpgRes.publicReply || '')).trim();
         if (pubText) {
           recordConversationHistory({
             sessionKey,
@@ -721,7 +723,7 @@ export function createWhaleWeChatAdapter({
             isDirectToBot: false,
             isSelf: true,
           });
-          if (trpgStore?.logs?.getActiveLog?.(sessionKey) && !/^[.。]\s*log\b/i.test(effectiveText)) {
+          if (trpgStore?.logs?.getActiveLog?.(sessionKey) && !/^[.。]\s*log\b/i.test(effectiveBuiltinText)) {
             try {
               trpgStore.logs.appendLine(sessionKey, {
                 senderName: cfg.wechat?.selfName || '骰娘',
@@ -750,7 +752,7 @@ export function createWhaleWeChatAdapter({
     let tabletopAiDirective = '';
     if (trpgStore?.tabletop) {
       const ttRes = trpgStore.tabletop.handleIncomingMessage({
-        text: effectiveText,
+        text: effectiveBuiltinText,
         sessionKey,
         kind: isGroup ? 'group' : 'private',
         userId: String(senderNumId),
@@ -839,6 +841,11 @@ export function createWhaleWeChatAdapter({
           };
         }
       }
+    }
+
+    if (extInbound.rewrittenBuiltinSlash && !tabletopAiDirective && !isOwnerSpeaker) {
+      if (msgId) rememberMsgId(msgId);
+      return { status: 200, payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason: 'non_owner_slash_ignored' } };
     }
 
     const activeRoleName = resolveSessionRole(sessionKey) || rs.role || '';
