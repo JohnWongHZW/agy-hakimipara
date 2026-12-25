@@ -1529,6 +1529,13 @@
             <div class="meta">经过出站脱敏守卫过滤后记入公开层记忆，聊天时可自然提起好友近期动态。</div>
           </div>
         </label>
+        <label class="bili-switch-item">
+          <input type="checkbox" id="qzReplyToCommentsEnabled">
+          <div>
+            <strong>追踪近期互动并楼中楼二次回复</strong>
+            <div class="meta">默认关闭（零额外请求）；开启后巡逻时检查近期说说/评论的新回复，由小模型判断是否自然接话。</div>
+          </div>
+        </label>
       </div>
 
       <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">
@@ -1602,6 +1609,10 @@
         <div style="flex:0 0 95px">
           <label for="qzBrowseBatchSize">单次查看数</label>
           <input type="number" id="qzBrowseBatchSize" min="1" max="15" value="5">
+        </div>
+        <div style="flex:0 0 115px">
+          <label for="qzMaxRepliesPerFeed">单条二次回复上限</label>
+          <input type="number" id="qzMaxRepliesPerFeed" min="1" max="5" value="2">
         </div>
       </div>
 

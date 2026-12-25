@@ -287,6 +287,14 @@ test('Issue #280: QQ 空间支持楼中楼回复参数、追踪近期互动说�
     assert.equal(webhookCalls[1].replyUin, '10002');
     assert.equal(client.hasRepliedComment('cmt_99'), true);
     assert.equal(client.getTrackedFeeds()[0].replyCount, 1);
+
+    // 3) 控制台前端面板暴露 replyToCommentsEnabled 开关与 maxRepliesPerFeed 输入框
+    const socialHtml = fs.readFileSync(new URL('../public/partials/07-social-engine.html', import.meta.url), 'utf8');
+    const addonsJs = fs.readFileSync(new URL('../public/views/social-v2-addons.js', import.meta.url), 'utf8');
+    assert.ok(socialHtml.includes('id="qzReplyToCommentsEnabled"'), 'QQ 空间面板应包含楼中楼二次回复开关');
+    assert.ok(socialHtml.includes('id="qzMaxRepliesPerFeed"'), 'QQ 空间面板应包含单条动态二次回复上限输入框');
+    assert.ok(addonsJs.includes('replyToCommentsEnabled'), 'social-v2-addons.js 应读写 replyToCommentsEnabled');
+    assert.ok(addonsJs.includes('maxRepliesPerFeed'), 'social-v2-addons.js 应读写 maxRepliesPerFeed');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

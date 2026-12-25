@@ -1294,6 +1294,7 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
       setVal('qzPostImageMode', cfg.postImageMode || (cfg.linkStudioSelfie === false ? 'none' : 'dynamic'));
       setChk('qzAutoBrowseEnabled', cfg.autoBrowseEnabled === true);
       setChk('qzRecordSightings', cfg.recordSightingsToSharedMemory !== false);
+      setChk('qzReplyToCommentsEnabled', cfg.replyToCommentsEnabled === true);
       setVal('qzCookieMode', cfg.cookieMode || 'onebot');
       setVal('qzDailyPostLimit', cfg.dailyPostLimit ?? 3);
       setVal('qzMinPostIntervalMin', cfg.minPostIntervalMin ?? 30);
@@ -1306,6 +1307,7 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
       setVal('qzBrowseMinIntervalMin', cfg.browseMinIntervalMin ?? 30);
       setVal('qzBrowseMaxIntervalMin', cfg.browseMaxIntervalMin ?? 90);
       setVal('qzBrowseBatchSize', cfg.browseBatchSize ?? 5);
+      setVal('qzMaxRepliesPerFeed', cfg.maxRepliesPerFeed ?? 2);
       setVal('qzFriendWhitelist', Array.isArray(cfg.friendWhitelist) ? cfg.friendWhitelist.join(', ') : (cfg.friendWhitelist || ''));
       setVal('qzFriendBlacklist', Array.isArray(cfg.friendBlacklist) ? cfg.friendBlacklist.join(', ') : (cfg.friendBlacklist || ''));
       setVal('qzManualCookie', cfg.manualCookie || '');
@@ -1335,6 +1337,7 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
   const msgEl = document.getElementById('qzStatusMsg');
   try {
     const manualVal = document.getElementById('qzManualCookie')?.value ?? '';
+    const maxRepliesRaw = document.getElementById('qzMaxRepliesPerFeed')?.value;
     const payload = {
       enabled: Boolean(document.getElementById('qzEnabled')?.checked),
       allowAutoSchedulePost: Boolean(document.getElementById('qzAllowAutoSchedulePost')?.checked),
@@ -1342,6 +1345,7 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
       postImageMode: document.getElementById('qzPostImageMode')?.value || 'dynamic',
       autoBrowseEnabled: Boolean(document.getElementById('qzAutoBrowseEnabled')?.checked),
       recordSightingsToSharedMemory: Boolean(document.getElementById('qzRecordSightings')?.checked),
+      replyToCommentsEnabled: Boolean(document.getElementById('qzReplyToCommentsEnabled')?.checked),
       cookieMode: document.getElementById('qzCookieMode')?.value || 'onebot',
       dailyPostLimit: Number(document.getElementById('qzDailyPostLimit')?.value ?? 3),
       minPostIntervalMin: Number(document.getElementById('qzMinPostIntervalMin')?.value ?? 30),
@@ -1354,6 +1358,7 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
       browseMinIntervalMin: Number(document.getElementById('qzBrowseMinIntervalMin')?.value ?? 30),
       browseMaxIntervalMin: Number(document.getElementById('qzBrowseMaxIntervalMin')?.value ?? 90),
       browseBatchSize: Number(document.getElementById('qzBrowseBatchSize')?.value ?? 5),
+      maxRepliesPerFeed: maxRepliesRaw === '' || maxRepliesRaw === undefined ? 2 : Number(maxRepliesRaw),
       friendWhitelist: document.getElementById('qzFriendWhitelist')?.value?.trim() || '',
       friendBlacklist: document.getElementById('qzFriendBlacklist')?.value?.trim() || '',
       webhookUrl: document.getElementById('qzWebhookUrl')?.value?.trim() || '',
@@ -1385,7 +1390,7 @@ document.getElementById('qzSaveConfigBtn')?.addEventListener('click', function (
   if (__qzAutoSaveTimer) { clearTimeout(__qzAutoSaveTimer); __qzAutoSaveTimer = null; }
   void saveQzoneConfigFromUi({ silentToast: false });
 });
-for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 'qzPostImageMode', 'qzAutoBrowseEnabled', 'qzRecordSightings', 'qzCookieMode', 'qzDailyPostLimit', 'qzMinPostIntervalMin', 'qzDailyInteractLimit', 'qzAutoPostHour', 'qzFriendFilterMode', 'qzInteractStrategy', 'qzCommentProbability', 'qzBrowseActiveHours', 'qzBrowseMinIntervalMin', 'qzBrowseMaxIntervalMin', 'qzBrowseBatchSize', 'qzFriendWhitelist', 'qzFriendBlacklist', 'qzManualCookie', 'qzWebhookUrl']) {
+for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 'qzPostImageMode', 'qzAutoBrowseEnabled', 'qzRecordSightings', 'qzReplyToCommentsEnabled', 'qzCookieMode', 'qzDailyPostLimit', 'qzMinPostIntervalMin', 'qzDailyInteractLimit', 'qzAutoPostHour', 'qzFriendFilterMode', 'qzInteractStrategy', 'qzCommentProbability', 'qzBrowseActiveHours', 'qzBrowseMinIntervalMin', 'qzBrowseMaxIntervalMin', 'qzBrowseBatchSize', 'qzMaxRepliesPerFeed', 'qzFriendWhitelist', 'qzFriendBlacklist', 'qzManualCookie', 'qzWebhookUrl']) {
   document.getElementById(id)?.addEventListener('change', (ev) => {
     if (ev) ev.__v2AutoSaveHandled = true;
     if (typeof window !== 'undefined' && (window.__qzHydratingForm || window.__v2HydratingForm)) return;
