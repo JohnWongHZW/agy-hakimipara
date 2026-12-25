@@ -569,14 +569,16 @@
         <summary>跨平台同人身份绑定（QQ 与微信记忆互通） <span class="meta" id="memIdLinksSummaryMeta">主人双端自动互通 · 可按需绑定双平台群友或好友</span></summary>
         <div class="settings-content">
           <div class="meta" id="memIdLinksOwnerBanner" style="margin-bottom:10px">正在读取双端主人身份与绑定关系…</div>
+          <datalist id="memIdLinkQqDatalist"></datalist>
+          <datalist id="memIdLinkWxDatalist"></datalist>
           <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
             <div style="flex:1;min-width:150px">
-              <label for="memIdLinkQqInput">QQ 号（数字）</label>
-              <input type="text" id="memIdLinkQqInput" data-no-autosave="1" placeholder="例如 123456789" autocomplete="off">
+              <label for="memIdLinkQqInput">QQ 号（可搜索好友或手填）</label>
+              <input type="text" id="memIdLinkQqInput" list="memIdLinkQqDatalist" data-no-autosave="1" placeholder="搜索昵称/备注或输入 QQ 号" autocomplete="off">
             </div>
             <div style="flex:1.3;min-width:190px">
-              <label for="memIdLinkWxInput">微信会话 ID / wxid / 备注</label>
-              <input type="text" id="memIdLinkWxInput" data-no-autosave="1" placeholder="例如 800000002 或好友微信备注" autocomplete="off">
+              <label for="memIdLinkWxInput">微信会话 ID / wxid / 备注（可搜索好友）</label>
+              <input type="text" id="memIdLinkWxInput" list="memIdLinkWxDatalist" data-no-autosave="1" placeholder="搜索昵称/备注或输入微信 ID" autocomplete="off">
             </div>
             <div style="flex:1;min-width:140px">
               <label for="memIdLinkLabelInput">人物称呼备注（可选）</label>

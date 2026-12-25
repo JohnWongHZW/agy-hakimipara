@@ -1399,17 +1399,85 @@ function renderMemIdentityLinksPanel(data = memIdentityLinksCache) {
   });
 }
 
-async function loadMemIdentityLinksPanel() {
-  if (!document.getElementById('memIdLinkList')) return;
-  try {
-    const r = await api('/api/memory-v2/identity-links');
-    if (!r?.ok) return;
-    memIdentityLinksCache = r;
-    renderMemIdentityLinksPanel(r);
-  } catch {}
+function renderMemIdentityContactDatalists(availableContacts) {
+  const qqDl = document.getElementById('memIdLinkQqDatalist');
+  const wxDl = document.getElementById('memIdLinkWxDatalist');
+  const qqList = Array.isArray(availableContacts?.qq) ? availableContacts.qq : [];
+  const wxList = Array.isArray(availableContacts?.wechat) ? availableContacts.wechat : [];
+  if (qqDl) {
+    qqDl.innerHTML = qqList
+      .map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.id)})</option>`)
+      .join('');
+  }
+  if (wxDl) {
+    wxDl.innerHTML = wxList
+      .map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.id)})</option>`)
+      .join('');
+  }
 }
 
-document.getElementById('memIdLinkAddBtn')?.addEventListener('click', async () => {
+let memIdentityLinksReqSeq = 0;
+let memIdentityLinksLastAutoLabel = '';
+
+async function loadMemIdentityLinksPanel() {
+  const listEl = document.getElementById('memIdLinkList');
+  if (!listEl) return;
+  const bannerEl = document.getElementById('memIdLinksOwnerBanner');
+  const reqSeq = ++memIdentityLinksReqSeq;
+  try {
+    const r = await api('/api/memory-v2/identity-links');
+    if (reqSeq !== memIdentityLinksReqSeq) {
+      // 旧 GET 的绑定列表可能已过期，但联系人候选若尚未填充仍可安全补入
+      if (r?.ok && r.availableContacts && !memIdentityLinksCache?.availableContacts) {
+        memIdentityLinksCache = { ...(memIdentityLinksCache || {}), availableContacts: r.availableContacts };
+        renderMemIdentityContactDatalists(r.availableContacts);
+      }
+      return;
+    }
+    if (!r?.ok) {
+      if (bannerEl) bannerEl.textContent = `读取跨平台绑定关系失败：${r?.error || '请稍后重试'}`;
+      return;
+    }
+    memIdentityLinksCache = r;
+    renderMemIdentityLinksPanel(r);
+    renderMemIdentityContactDatalists(r.availableContacts);
+  } catch (err) {
+    if (reqSeq !== memIdentityLinksReqSeq) return;
+    if (bannerEl) bannerEl.textContent = `读取跨平台绑定关系失败：${err?.message ?? err}`;
+  }
+}
+
+document.getElementById('memIdentityLinksDetails')?.addEventListener('toggle', (ev) => {
+  if (ev.currentTarget?.open) void loadMemIdentityLinksPanel();
+});
+if (document.getElementById('memIdentityLinksDetails')?.open) {
+  void loadMemIdentityLinksPanel();
+}
+
+document.getElementById('memIdLinkLabelInput')?.addEventListener('input', () => {
+  memIdentityLinksLastAutoLabel = '';
+});
+
+for (const [inpId, plat] of [['memIdLinkQqInput', 'qq'], ['memIdLinkWxInput', 'wechat']]) {
+  document.getElementById(inpId)?.addEventListener('change', (ev) => {
+    const lblEl = document.getElementById('memIdLinkLabelInput');
+    if (!lblEl) return;
+    const curLbl = lblEl.value.trim();
+    if (curLbl && curLbl !== memIdentityLinksLastAutoLabel) return;
+    const val = String(ev.target?.value || '').trim();
+    if (!val) return;
+    const list = memIdentityLinksCache?.availableContacts?.[plat] || [];
+    const hit = list.find((c) => String(c.id) === val);
+    const nextLabel = String(hit?.remark || hit?.nick || '').trim();
+    if (nextLabel) {
+      lblEl.value = nextLabel;
+      memIdentityLinksLastAutoLabel = nextLabel;
+    }
+  });
+}
+
+document.getElementById('memIdLinkAddBtn')?.addEventListener('click', async (ev) => {
+  const btnEl = ev.currentTarget;
   const qqEl = document.getElementById('memIdLinkQqInput');
   const wxEl = document.getElementById('memIdLinkWxInput');
   const lblEl = document.getElementById('memIdLinkLabelInput');
@@ -1421,21 +1489,32 @@ document.getElementById('memIdLinkAddBtn')?.addEventListener('click', async () =
     if (msgEl) msgEl.textContent = '请同时填写 QQ 号与微信会话 ID / 备注';
     return;
   }
+  const opSeq = ++memIdentityLinksReqSeq;
+  if (btnEl) btnEl.disabled = true;
   try {
     const r = await api('/api/memory-v2/identity-links', 'POST', {
       action: 'upsert',
       item: { qq, wechat, label, enabled: true },
     });
     if (!r?.ok) throw new Error(r?.error || '保存失败');
-    memIdentityLinksCache = r;
-    renderMemIdentityLinksPanel(r);
-    if (qqEl) qqEl.value = '';
-    if (wxEl) wxEl.value = '';
-    if (lblEl) lblEl.value = '';
-    if (msgEl) msgEl.textContent = '已保存跨平台绑定并完成好感度双向同步';
+    if (opSeq === memIdentityLinksReqSeq) {
+      memIdentityLinksCache = {
+        ...r,
+        availableContacts: r.availableContacts || memIdentityLinksCache?.availableContacts,
+      };
+      renderMemIdentityLinksPanel(memIdentityLinksCache);
+      if (qqEl) qqEl.value = '';
+      if (wxEl) wxEl.value = '';
+      if (lblEl) lblEl.value = '';
+      memIdentityLinksLastAutoLabel = '';
+      if (msgEl) msgEl.textContent = '已保存跨平台绑定并完成好感度双向同步';
+      if (!memIdentityLinksCache?.availableContacts) void loadMemIdentityLinksPanel();
+    }
     void refreshSqliteMemoryOverview();
   } catch (err) {
     if (msgEl) msgEl.textContent = '保存失败：' + (err?.message ?? err);
+  } finally {
+    if (btnEl) btnEl.disabled = false;
   }
 });
 
@@ -1451,6 +1530,7 @@ document.getElementById('memIdLinkList')?.addEventListener('click', async (ev) =
       if (qqEl) qqEl.value = found.qq || '';
       if (wxEl) wxEl.value = found.wechat || '';
       if (lblEl) lblEl.value = found.label || '';
+      memIdentityLinksLastAutoLabel = '';
     }
     return;
   }
@@ -1458,15 +1538,25 @@ document.getElementById('memIdLinkList')?.addEventListener('click', async (ev) =
   if (delBtn) {
     const id = delBtn.getAttribute('data-id-link-del');
     const msgEl = document.getElementById('memIdLinkStatusMsg');
+    const opSeq = ++memIdentityLinksReqSeq;
+    delBtn.disabled = true;
     try {
       const r = await api('/api/memory-v2/identity-links', 'POST', { action: 'delete', id });
       if (!r?.ok) throw new Error(r?.error || '解除失败');
-      memIdentityLinksCache = r;
-      renderMemIdentityLinksPanel(r);
-      if (msgEl) msgEl.textContent = '已解除该跨平台绑定';
+      if (opSeq === memIdentityLinksReqSeq) {
+        memIdentityLinksCache = {
+          ...r,
+          availableContacts: r.availableContacts || memIdentityLinksCache?.availableContacts,
+        };
+        renderMemIdentityLinksPanel(memIdentityLinksCache);
+        if (msgEl) msgEl.textContent = '已解除该跨平台绑定';
+        if (!memIdentityLinksCache?.availableContacts) void loadMemIdentityLinksPanel();
+      }
       void refreshSqliteMemoryOverview();
     } catch (err) {
       if (msgEl) msgEl.textContent = '解除失败：' + (err?.message ?? err);
+    } finally {
+      delBtn.disabled = false;
     }
   }
 });
