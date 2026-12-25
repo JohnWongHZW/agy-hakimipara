@@ -62,6 +62,8 @@ export function createExtensionManager({
   getCfg = null,
   getGroupMemberName = null,
   getGroupMembers = null,
+  getIdentityLinks = null,
+  getPublicContacts = null,
   log = () => {},
 } = {}) {
   const extDir = path.resolve(extensionsDir || path.join(stateDir || process.cwd(), 'extensions'));
@@ -71,7 +73,7 @@ export function createExtensionManager({
     ? path.resolve(String(sandboxHomeDir))
     : (stateDir ? path.join(path.resolve(stateDir), 'plugin-sandbox-home') : path.join(os.tmpdir(), 'qq-cat-plugin-sandbox'));
   const useSandbox = sandbox !== false;
-  const groupReaders = { getGroupMemberName, getGroupMembers };
+  const groupReaders = { getGroupMemberName, getGroupMembers, getIdentityLinks, getPublicContacts };
 
   const sandboxHost = useSandbox
     ? createPluginHosts({

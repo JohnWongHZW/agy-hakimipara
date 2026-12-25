@@ -457,11 +457,12 @@ async function main() {
   });
   globalThis.__agyApiInstance = api;
 
-  let extGroupReaders = { name: async () => '', list: async () => [] };
+  let extGroupReaders = { name: async () => '', list: async () => [], identityLinks: async () => [], publicContacts: async () => [] };
   const extensionManager = createExtensionManager({
     extensionsDir: path.join(ROOT, 'extensions'), stateDir: STATE_DIR,
     sandboxHomeDir: path.join(STATE_DIR, 'plugin-sandbox-home'), getCfg: () => cfg, log,
     getGroupMemberName: (sKey, uid) => extGroupReaders.name(sKey, uid), getGroupMembers: (sKey) => extGroupReaders.list(sKey),
+    getIdentityLinks: () => extGroupReaders.identityLinks(), getPublicContacts: (plat) => extGroupReaders.publicContacts(plat),
   });
   await extensionManager.init();
   const provider = await loadOwnerProvider(ROOT, STATE_DIR, rememberProtectedCredential, log);
@@ -1198,7 +1199,12 @@ async function main() {
     const rawName = String(hit?.group_name ?? hit?.name ?? '').trim();
     return targetPlatform === 'wechat' ? rawName.replace(/^\[微信\]\s*/, '').trim() : rawName;
   };
-  extGroupReaders = { name: resolveGroupMemberNamePublic, list: listGroupMembersPublic };
+  extGroupReaders = {
+    name: resolveGroupMemberNamePublic,
+    list: listGroupMembersPublic,
+    identityLinks: async () => (getResolvedIdentityLinks({ includeUnresolved: false }) || []).map((l) => ({ qq: String(l?.qq || ''), wechat: String(l?.wechat || '') })).filter((l) => l.qq || l.wechat),
+    publicContacts: async (plat) => ([...(Array.isArray(memContactsCache?.friends) ? memContactsCache.friends : []), ...(Array.isArray(state?.contacts?.friends) ? state.contacts.friends : [])]).filter((f) => f && (!plat || (f.platform === 'wechat' ? 'wechat' : 'qq') === plat)).map((f) => ({ userId: String(f.id ?? f.user_id ?? '').trim(), platform: f.platform === 'wechat' ? 'wechat' : 'qq', nickname: String(f.nickname || f.name || '').replace(/^\[微信\]\s*/, '').trim() })).filter((f) => f.userId),
+  };
 
   const {
     appendSocialV2PokeImpl, recordSentMessagesV2, recordExtensionHistoryV2, hasAtAllWithoutExplicitSelf, isGroupMutedNow,

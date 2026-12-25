@@ -896,13 +896,36 @@ export function formatExtensionRegistryEntry(r, { disabledIds, useSandbox, getCo
   };
 }
 
-export function bindExtensionGroupContext(ctx = {}, { getGroupMemberName = null, getGroupMembers = null } = {}) {
+export function bindExtensionGroupContext(ctx = {}, {
+  getGroupMemberName = null,
+  getGroupMembers = null,
+  getIdentityLinks = null,
+  getPublicContacts = null,
+} = {}) {
   const base = isPlainObject(ctx) ? ctx : {};
   const parsed = parsePlatformKey(String(base.sessionKey ?? '').trim());
   const isGroupSession = parsed?.kind === 'group' && Boolean(parsed.id);
   const canonKey = isGroupSession ? parsed.key : '';
   return {
     ...base,
+    getIdentityLinks: async () => {
+      if (typeof getIdentityLinks !== 'function') return [];
+      try {
+        const list = await getIdentityLinks();
+        return Array.isArray(list) ? list : [];
+      } catch {
+        return [];
+      }
+    },
+    getPublicContacts: async (platform = '') => {
+      if (typeof getPublicContacts !== 'function') return [];
+      try {
+        const list = await getPublicContacts(String(platform || '').trim().toLowerCase());
+        return Array.isArray(list) ? list : [];
+      } catch {
+        return [];
+      }
+    },
     getGroupMemberName: async (targetUserId) => {
       if (!isGroupSession || typeof getGroupMemberName !== 'function') return '';
       const uid = String(targetUserId ?? '').trim();
