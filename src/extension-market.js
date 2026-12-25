@@ -717,6 +717,14 @@ export function createExtensionMarket({
     const index = loaded.index;
     const rawEntry = (Array.isArray(index.modules) ? index.modules : []).find((x) => x && x.id === id);
     if (!rawEntry) {
+      if (loaded.fallbackUsed) {
+        const reason = String(loaded.fallbackReason || '远程索引不可达').trim();
+        return {
+          ok: false,
+          status: 503,
+          error: `远程市场索引拉取失败（${reason}），已临时回退本地目录，未能找到插件「${id}」，请检查网络/代理节点后重试。`,
+        };
+      }
       return { ok: false, status: 404, error: `市场索引中不存在插件「${id}」` };
     }
 
