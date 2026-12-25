@@ -1330,6 +1330,7 @@ export function createIncomingCommandAndChatHandler({
         saveSocialV2State?.({ key });
       };
       let targetedExcludedPluginIds = null;
+      let incomingObserved = false;
       const deferredTargetedHistoryRecords = [];
       if (plainContent.startsWith('/')) {
         const scopedExt = resolveScopedExtensionCommand(plainContent, extensionManager);
@@ -1372,6 +1373,13 @@ export function createIncomingCommandAndChatHandler({
         }
         if (onMsgSlash?.extensionId && onMsgSlash.rewrittenText) {
           targetedExcludedPluginIds = [onMsgSlash.extensionId];
+          if (typeof extensionManager.observeIncomingMessage === 'function') {
+            await extensionManager.observeIncomingMessage(extCtx, {
+              replySource: ticket.replySource,
+              admitEpoch: ticket.admitEpoch,
+            });
+            incomingObserved = true;
+          }
           const targetedCtx = { ...extCtx, text: onMsgSlash.rewrittenText };
           const targetedHook = await extensionManager.runHook('onMessage', targetedCtx, {
             onlyPluginIds: [onMsgSlash.extensionId],
@@ -1421,6 +1429,7 @@ export function createIncomingCommandAndChatHandler({
       }
       const msgHook = await extensionManager.runHook('onMessage', extCtx, {
         ...(targetedExcludedPluginIds ? { excludePluginIds: targetedExcludedPluginIds } : {}),
+        ...(incomingObserved ? { skipObservers: true, skipIncomingSubscription: true } : {}),
         replySource: ticket.replySource,
         admitEpoch: ticket.admitEpoch,
       });
@@ -1481,7 +1490,10 @@ export function createIncomingCommandAndChatHandler({
       return;
     }
 
-    if (ticket.recalled) return;
+    if (ticket.recalled) {
+      flushDeferredExtHistory();
+      return;
+    }
     const currentMode = getCurrentMode();
     const socialV2 = getSocialV2();
     const selfUserId = getSelfUserId();
@@ -1648,7 +1660,10 @@ export function createIncomingCommandAndChatHandler({
       }
     }
 
-    if (ticket.recalled) return;
+    if (ticket.recalled) {
+      flushDeferredExtHistory();
+      return;
+    }
     if (!trpgCritEvent && trpgStore?.logs?.isRecording?.(key) && plainContent) {
       const rpSender = trpgStore.getSheet?.(key, event.user_id)?.customName
         || (kind === 'group'

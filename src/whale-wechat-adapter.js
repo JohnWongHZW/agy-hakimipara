@@ -710,7 +710,7 @@ export function createWhaleWeChatAdapter({
         if (trpgRes.privateReply && isGroup) {
           try { enqueueAsyncTextMessage({ target: senderUpsert.record, text: trpgRes.privateReply }); } catch {}
         }
-        const pubText = String(trpgRes.publicReply || '').trim();
+        const pubText = String((!isGroup && trpgRes.privateReply) ? trpgRes.privateReply : (trpgRes.publicReply || '')).trim();
         if (pubText) {
           recordConversationHistory({
             sessionKey,

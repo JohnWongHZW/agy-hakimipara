@@ -1120,6 +1120,14 @@ export function createExtensionManager({
     );
   }
 
+  function observeIncomingMessage(ctx = {}, { replySource, admitEpoch } = {}) {
+    subscriptions.incoming(ctx, replySource, { admitEpoch });
+    return trackWait('onMessage', async () => {
+      await servingBarrier;
+      enqueueObservations(ctx);
+    });
+  }
+
   function runHook(hookName, ctx = {}, {
     tickAllowlist = [],
     onlyPluginIds = null,
@@ -1217,6 +1225,7 @@ export function createExtensionManager({
     getSetupGuide,
     testCommand,
     runCommand,
+    observeIncomingMessage,
     runHook,
     canRunTick(id) {
       const rec = registry.get(id);

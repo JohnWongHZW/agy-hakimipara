@@ -252,13 +252,13 @@ function formatDisambigTrigger(rawTrigger) {
 /**
  * 构建当前会话可见的统一命令目录（按分类分组，支持平台能力过滤与内置模块 allowGroups 过滤）。
  */
-export function buildGlobalCommandCatalog({ cfg = null, extensionManager = null, kind = 'group', sessionKey = '', platform = '', isOwner = false } = {}) {
+export function buildGlobalCommandCatalog({ cfg = null, extensionManager = null, kind = 'group', sessionKey = '', platform = '', isOwner = false, includeAllScopes = false } = {}) {
   const resolvedPlatform = detectCatalogPlatform(platform, sessionKey);
   const modules = [];
 
   // 1. 控制台管理命令（仅主人/管理员可见；微信通道仅展示 Whale 实际支持的管理命令）
   const adminCmds = CONSOLE_ADMIN_COMMANDS
-    .filter((c) => (!c.ownerOnly || isOwner) && scopeMatches(c.scope, kind) && (resolvedPlatform !== 'wechat' || WHALE_CONSOLE_ADMIN_CMDS.has(c.cmd)))
+    .filter((c) => (!c.ownerOnly || isOwner) && (includeAllScopes || scopeMatches(c.scope, kind)) && (resolvedPlatform !== 'wechat' || WHALE_CONSOLE_ADMIN_CMDS.has(c.cmd)))
     .map((c) => ({
       cmd: c.cmd,
       triggers: [c.cmd, ...(c.aliases || [])],
@@ -303,7 +303,7 @@ export function buildGlobalCommandCatalog({ cfg = null, extensionManager = null,
   for (const entry of catalogList) {
     if (!entry || !entry.id) continue;
     if (entry.builtin && resolvedPlatform === 'wechat' && QQ_ONLY_BUILTIN_IDS.has(entry.id)) continue;
-    if (entry.builtin && !isBuiltinAllowedInSession(entry.id, cfg, sessionKey, kind)) continue;
+    if (entry.builtin && !includeAllScopes && !isBuiltinAllowedInSession(entry.id, cfg, sessionKey, kind)) continue;
     const rawMenuCmds = Array.isArray(entry.menuCommands) && entry.menuCommands.length > 0
       ? entry.menuCommands
       : (Array.isArray(entry.commands) ? entry.commands.map((c) => ({ cmd: c, desc: entry.description || '', scope: 'all' })) : []);
@@ -312,7 +312,7 @@ export function buildGlobalCommandCatalog({ cfg = null, extensionManager = null,
       const cmdStr = String(c?.cmd || '').trim();
       if (!cmdStr) continue;
       if (c.ownerOnly === true && !isOwner) continue;
-      if (!scopeMatches(c.scope, kind)) continue;
+      if (!includeAllScopes && !scopeMatches(c.scope, kind)) continue;
       const triggers = splitDeclaredMenuTriggers(cmdStr);
       const effectiveTriggers = triggers.length > 0 ? triggers : [cmdStr];
       const rec = toRecommendedSlash(cmdStr, entry.id);
@@ -413,7 +413,8 @@ function renderAdminHelp(modules, disabledExtensions = []) {
       const displayCmd = c.usage || c.recommended;
       const extraAliases = (c.aliases || []).filter((a) => !displayCmd.toLowerCase().includes(String(a).toLowerCase()));
       const aliasText = extraAliases.length ? `（兼容：${extraAliases.join(' / ')}）` : '';
-      lines.push(`• ${displayCmd}${aliasText} — ${c.desc || '无描述'}`);
+      const scopeTag = formatScopeTag(c.scope);
+      lines.push(`• ${displayCmd}${aliasText} [${scopeTag}] — ${c.desc || '无描述'}`);
     }
   }
   if (disabledExtensions.length > 0) {
@@ -534,7 +535,16 @@ export function handleGlobalHelpCommand(plainContent, { cfg = null, extensionMan
         reply: '🛡️ 为避免在群聊公屏暴露管理指令与停用扩展清单，请私聊机器人发送 /help 管理 查看。',
       };
     }
-    return { handled: true, reply: renderAdminHelp(modules, getDisabledExtensions(extensionManager)) };
+    const { modules: adminCatalogModules } = buildGlobalCommandCatalog({
+      cfg,
+      extensionManager,
+      kind,
+      sessionKey,
+      platform,
+      isOwner: true,
+      includeAllScopes: true,
+    });
+    return { handled: true, reply: renderAdminHelp(adminCatalogModules, getDisabledExtensions(extensionManager)) };
   }
 
   // 2) 极简一屏视图：/help 简版 | /help brief
@@ -840,12 +850,15 @@ export function resolveOnMessagePluginSlash(plainContent, extensionManager) {
     });
     if (hit && rawCmdPart) {
       const triggers = getPlainMenuTriggers(hit);
+      const rawCmdLow = rawCmdPart.toLowerCase();
+      const noSlashLow = cmdPartNoSlash.toLowerCase();
+      const bareLow = cmdPartBare.toLowerCase();
       const matchedTrig = triggers.find((t) => {
         const tLow = t.toLowerCase();
-        return tLow === rawCmdPart.toLowerCase()
-          || tLow === cmdPartNoSlash.toLowerCase()
-          || (cmdPartBare && stripLeadingPrefix(tLow) === cmdPartBare.toLowerCase());
-      });
+        return tLow === rawCmdLow || tLow === noSlashLow;
+      }) || (bareLow
+        ? triggers.find((t) => stripLeadingPrefix(t.toLowerCase()) === bareLow)
+        : undefined);
       if (matchedTrig) {
         return { mode: 'scoped', extensionId: hit.id, rewrittenText: `${matchedTrig}${restPart}` };
       }

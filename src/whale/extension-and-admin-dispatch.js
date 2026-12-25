@@ -277,6 +277,7 @@ export async function dispatchWhaleExtensionInbound({
 
   const extraPromptParts = [];
   let targetedExcludedPluginIds = null;
+  let incomingObserved = false;
   if (extensionManager) {
     const buildExtCmdOutcome = (extCmd, fallbackExtId = 'cmd', label = '') => {
       if (msgId) rememberMsgId(msgId);
@@ -347,6 +348,10 @@ export async function dispatchWhaleExtensionInbound({
           }
           if (onMsgSlash?.extensionId && onMsgSlash.rewrittenText) {
             targetedExcludedPluginIds = [onMsgSlash.extensionId];
+            if (typeof extensionManager.observeIncomingMessage === 'function') {
+              await extensionManager.observeIncomingMessage(extCtx);
+              incomingObserved = true;
+            }
             const targetedCtx = { ...extCtx, text: onMsgSlash.rewrittenText };
             const targetedHook = await extensionManager.runHook('onMessage', targetedCtx, {
               onlyPluginIds: [onMsgSlash.extensionId],
@@ -410,7 +415,10 @@ export async function dispatchWhaleExtensionInbound({
         const hookRes = await extensionManager.runHook(
           'onMessage',
           extCtx,
-          targetedExcludedPluginIds ? { excludePluginIds: targetedExcludedPluginIds } : {},
+          {
+            ...(targetedExcludedPluginIds ? { excludePluginIds: targetedExcludedPluginIds } : {}),
+            ...(incomingObserved ? { skipObservers: true, skipIncomingSubscription: true } : {}),
+          },
         );
         if (hookRes && typeof hookRes === 'object') {
           const isBlocked = Boolean(
