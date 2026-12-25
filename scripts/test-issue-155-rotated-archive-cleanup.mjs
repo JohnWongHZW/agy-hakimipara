@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { cleanupRotatedArchive, selectOverflowRotatedIds } from '../src/client-ls-maintenance.js';
+import { cleanupArchivedCatConversations, cleanupRotatedArchive, selectOverflowRotatedIds } from '../src/client-ls-maintenance.js';
 import { AgyApiClient, normalizeContextGuardConfig } from '../src/agy-client.js';
 
 test('normalizeContextGuardConfig: pruneRotatedArchives 默认关闭且严格布尔开启，keepRotatedArchives 钳制 0..20', () => {
@@ -154,6 +154,62 @@ test('AgyApiClient: 换新后登记 rotatedArchiveIds 并按 FIFO 精准修剪�
       contextGuard: { enabled: true, pruneRotatedArchives: false },
     });
     assert.deepEqual(reloaded._sessions.get(sessionId).rotatedArchiveIds, ['conv-3']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  }
+});
+
+test('Issue #267: cleanupArchivedCatConversations 兼容嵌套 state.updateTime 与 metadata.createTime，按 maxAgeMs 精准清理超龄归档', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-267-cleanup-'));
+  try {
+    const regPath = path.join(dir, 'client-ls-registry.json');
+    fs.writeFileSync(regPath, JSON.stringify({
+      version: 1,
+      conversationIds: ['conv-old-state', 'conv-old-meta', 'conv-fresh-state'],
+    }), 'utf8');
+
+    const now = Date.now();
+    const tenHoursAgo = new Date(now - 10 * 3600_000).toISOString();
+    const oneHourAgo = new Date(now - 1 * 3600_000).toISOString();
+    const convMap = {
+      'conv-old-state': {
+        id: 'conv-old-state',
+        annotations: { title: '[QQ猫猫] semantic-aux', tags: ['qq-cat', 'semantic-aux'], archived: true },
+        state: { runState: 'RUN_STATE_IDLE', updateTime: tenHoursAgo },
+      },
+      'conv-old-meta': {
+        id: 'conv-old-meta',
+        metadata: { createTime: tenHoursAgo, tags: ['qq-cat'] },
+        annotations: { title: '[QQ猫猫] old-meta', tags: ['qq-cat'], archived: true },
+        state: { runState: 'RUN_STATE_IDLE' },
+      },
+      'conv-fresh-state': {
+        id: 'conv-fresh-state',
+        annotations: { title: '[QQ猫猫] recent', tags: ['qq-cat'], archived: true },
+        state: { runState: 'RUN_STATE_IDLE', updateTime: oneHourAgo },
+      },
+    };
+    const deleted = [];
+    const res = await cleanupArchivedCatConversations({
+      stateDir: dir,
+      activeIds: [],
+      maxAgeMs: 8 * 3600_000,
+      discoverClientLanguageServer: async () => ({ address: 'http://127.0.0.1:1', csrfToken: 't' }),
+      callClientLsRpc: async (_ep, method, body) => {
+        if (method.endsWith('GetConversation')) {
+          return { conversation: convMap[body.conversationId] };
+        }
+        if (method.endsWith('DeleteCascadeTrajectory')) {
+          deleted.push(body.cascadeId);
+          return {};
+        }
+        return {};
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.deleted, 2, '超过 8 小时的嵌套 state.updateTime / metadata.createTime 归档会话必须被清理');
+    assert.equal(res.skippedTooRecent, 1, '仅 1 小时前的归档会话应被 skippedTooRecent 保留');
+    assert.deepEqual(deleted.sort(), ['conv-old-meta', 'conv-old-state']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }

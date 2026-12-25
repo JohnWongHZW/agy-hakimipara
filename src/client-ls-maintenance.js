@@ -312,7 +312,15 @@ export async function cleanupArchivedCatConversations({
     }
 
     if (minAgeMs > 0) {
-      const rawTs = conv?.updateTime || conv?.updatedAt || conv?.lastModifiedTime || info?.updateTime || '';
+      const rawTs = conv?.state?.updateTime
+        || conv?.state?.lastModifiedTime
+        || conv?.updateTime
+        || conv?.updatedAt
+        || conv?.lastModifiedTime
+        || conv?.metadata?.createTime
+        || info?.state?.updateTime
+        || info?.updateTime
+        || '';
       const updatedAtMs = Date.parse(String(rawTs || ''));
       if (!Number.isFinite(updatedAtMs) || (nowMs - updatedAtMs) < minAgeMs) {
         summary.skippedTooRecent += 1;
