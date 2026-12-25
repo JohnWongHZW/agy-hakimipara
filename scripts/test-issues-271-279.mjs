@@ -298,8 +298,13 @@ test('Issue #280: QQ 空间支持楼中楼回复参数、追踪近期互动说�
     assert.ok(addonsJs.includes("setVal('qzMaxRepliesPerFeed', cfg.maxRepliesPerFeed ?? 2)"), 'renderQzoneSnapshot 应回填 maxRepliesPerFeed');
     assert.ok(addonsJs.includes("replyToCommentsEnabled: Boolean(document.getElementById('qzReplyToCommentsEnabled')?.checked)"), 'saveQzoneConfigFromUi 应提交 replyToCommentsEnabled');
     assert.ok(addonsJs.includes('maxRepliesPerFeed: maxRepliesRaw ==='), 'saveQzoneConfigFromUi 应提交 maxRepliesPerFeed');
-    assert.ok(addonsJs.includes("'qzReplyToCommentsEnabled'") && addonsJs.includes("'qzMaxRepliesPerFeed'"), '自动保存监听应包含二次回复开关与上限控件');
+    const autoSaveListMatch = addonsJs.match(/for\s*\(const id of \[([^\]]*'qzEnabled'[^\]]*)\]\)/);
+    assert.ok(autoSaveListMatch, '应存在 QQ 空间自动保存监听列表');
+    assert.ok(autoSaveListMatch[1].includes("'qzReplyToCommentsEnabled'"), '自动保存监听列表应包含 qzReplyToCommentsEnabled');
+    assert.ok(autoSaveListMatch[1].includes("'qzMaxRepliesPerFeed'"), '自动保存监听列表应包含 qzMaxRepliesPerFeed');
     assert.ok(runtimeJs.includes('candidates.length === 0 && qCfg.replyToCommentsEnabled !== true'), '无新好友动态时若已开启二次回复，不应提前跳过追踪评论检查');
+    assert.equal(runtimeJs.includes('semanticAux?.isEnabled?.()'), false, '不应使用不存在的 semanticAux.isEnabled() 方法');
+    assert.ok(runtimeJs.includes("!auxReady || typeof semanticAux?.chatJson !== 'function'"), '应基于 auxReady 与 chatJson 判断模型就绪并在未就绪时保留重试');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
