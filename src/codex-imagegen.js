@@ -32,7 +32,12 @@ function probeWindowsMsixCodexBinary() {
   try {
     const out = execFileSync(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', '(Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1 -ExpandProperty InstallLocation)'],
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '(Get-AppxPackage -Name "OpenAI.Codex*" | Where-Object { $_.Name -notlike "*PrimaryRuntime*" } | Sort-Object Version -Descending | Select-Object -First 1 -ExpandProperty InstallLocation)',
+      ],
       { encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] },
     );
     const installDir = String(out || '').trim();
@@ -77,11 +82,15 @@ export function resolveCodexBinary(configuredPath = '', envOverrides = {}) {
         candidates.push(...entries);
       }
     } catch {}
+    const programFiles = envOverrides.programFiles || process.env.ProgramFiles || 'C:\\Program Files';
     candidates.push(
       path.join(desktopCodexBin, 'codex.exe'),
       path.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'),
       path.join(localAppData, 'Programs', 'nodejs', 'codex.cmd'),
+      path.join(localAppData, 'pnpm', 'codex.cmd'),
+      path.join(programFiles, 'nodejs', 'codex.cmd'),
       path.join(appData, 'npm', 'codex.cmd'),
+      path.join(home, 'scoop', 'shims', 'codex.cmd'),
       path.join(home, '.local', 'bin', 'codex.exe'),
     );
   } else {

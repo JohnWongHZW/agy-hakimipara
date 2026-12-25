@@ -751,6 +751,17 @@ export function decide(payload) {
     return { decision: 'allow' };
   }
 
+  if (toolName === 'manage_subagents') {
+    const action = String(args.Action || args.action || '').trim().toLowerCase();
+    if (action === 'list') {
+      return { decision: 'allow' };
+    }
+    return {
+      decision: 'deny',
+      reason: `QQ 聊天安全边界：仅允许只读查询子智能体状态 (manage_subagents Action="list")，禁止 "${action || 'unknown'}" 操作。`,
+    };
+  }
+
   if (toolName === 'invoke_subagent') {
     const typeName = String(args.TypeName || args.typeName || args.type_name || '').trim();
     if (typeName === 'image-generator') {

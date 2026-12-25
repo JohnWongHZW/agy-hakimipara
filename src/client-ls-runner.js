@@ -885,17 +885,19 @@ async function runClientTurn({
           const argsObj = tc.args && typeof tc.args === 'object' ? tc.args : {};
           if (rawName === 'invoke_subagent' && String(argsObj.TypeName || argsObj.typeName || argsObj.type_name || '').trim() === 'image-generator') {
             invokedAsyncImageSubagent = true;
-            if (!asyncImageWaitStartedAt) asyncImageWaitStartedAt = Date.now();
+            sentGeneratedImageInTurn = false;
+            asyncImageSubagentWoke = false;
+            asyncImageWaitStartedAt = Date.now();
           }
           const innerToolName = rawName === 'call_mcp_tool'
             ? String(argsObj.ToolName || argsObj.toolName || argsObj.tool_name || '').trim()
             : rawName;
-          if (/qq_(?:send_generated_image|codex_generate_image)$/i.test(innerToolName) && !argsObj.previewOnly && !argsObj.Arguments?.previewOnly) {
-            sentGeneratedImageInTurn = true;
-          }
+          const isImageSendTool = /qq_(?:send_generated_image|codex_generate_image)$/i.test(innerToolName)
+            && !argsObj.previewOnly
+            && !argsObj.Arguments?.previewOnly;
           onToolCall?.(syntheticStep, rawName, { name: rawName, parameters: argsObj });
           pendingToolBatch.push({
-            syntheticStep, rawName, plannerStep: stepNo, startedAt: Date.now(), timeoutMs: toolTimeoutFor(innerToolName, argsObj),
+            syntheticStep, rawName, plannerStep: stepNo, startedAt: Date.now(), timeoutMs: toolTimeoutFor(innerToolName, argsObj), isImageSendTool,
           });
         }
 
@@ -950,6 +952,9 @@ async function runClientTurn({
           const next = pendingToolBatch[0];
           // 同一批可以串行执行，下一项从前一项返回时获得完整预算。
           if (next?.plannerStep === item.plannerStep) next.startedAt = Date.now();
+          if (!isError && item.isImageSendTool) {
+            sentGeneratedImageInTurn = true;
+          }
           if (isError && item.rawName === 'call_mcp_tool' && !mcpRefreshTriggeredInTurn && shouldRefreshMcpOnToolError(outputText)) {
             mcpRefreshTriggeredInTurn = true;
             log(`[client-ls] 本轮 call_mcp_tool 触发 MCP 连接/服务异常（${outputText.slice(0, 120)}），已自动触发客户端 MCP 刷新自愈…`);
