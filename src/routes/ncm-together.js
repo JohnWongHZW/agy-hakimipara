@@ -1,3 +1,4 @@
+import { verifyAgentRouteAuth } from './route-guards.js';
 /**
  * 网易云音乐「一起听」与高潮试听 HTTP 路由模块 (src/routes/ncm-together.js)
  */
@@ -15,7 +16,7 @@ export function createNcmTogetherRoutes(ctx) {
   }
   return async function handleNcmTogetherRoute(req, res, url, { readBody, sendJson }) {
     if (!url.pathname.startsWith('/api/ncm/')) return false;
-    const mgr = ctx.ncmTogether;
+    const mgr = ctx.domains?.media?.ncmTogether ?? ctx.ncmTogether;
     if (!mgr) {
       sendJson({ ok: false, error: '网易云一起听模块未初始化' }, 503);
       return true;
@@ -155,7 +156,7 @@ export function createNcmTogetherRoutes(ctx) {
         const snap = await mgr.getStatusSnapshot();
         sendJson({ ...r, status: snap });
       } catch (err) {
-        sendJson({ ok: false, error: err?.message ?? String(err) }, 200);
+        sendJson({ ok: false, error: err?.message ?? String(err) }, Number(err?.statusCode) >= 400 ? Number(err.statusCode) : 400);
       }
       return true;
     }
@@ -192,15 +193,13 @@ export function createNcmTogetherRoutes(ctx) {
       }
       const body = req.method === 'POST' ? await readBody() : {};
       const key = String(body?.key || url.searchParams.get('key') || '').trim();
-      const rawAgentTok = req.headers['x-agent-token'];
-      if (rawAgentTok !== undefined) {
-        const tok = String(rawAgentTok).trim();
-        if (!tok || !key || typeof ctx.agentTokenOk !== 'function' || !ctx.agentTokenOk(key, tok)) {
-          sendJson({ ok: false, error: 'agent token 无效或缺少绑定会话 key' }, 403);
-          return true;
-        }
-      } else if (req.headers['x-agent-call'] !== undefined && !ctx.isCliProcessIdentityBound?.()) {
-        sendJson({ ok: false, error: '智能体调用必须提供有效 agent token 与绑定会话 key' }, 403);
+      if (req.headers['x-agent-token'] !== undefined && !key) {
+        sendJson({ ok: false, error: 'agent token 无效或缺少绑定会话 key' }, 403);
+        return true;
+      }
+      const ncmAuth = verifyAgentRouteAuth(req, ctx, { key });
+      if (!ncmAuth.ok) {
+        sendJson({ ok: false, error: ncmAuth.error }, ncmAuth.status || 403);
         return true;
       }
 
@@ -269,7 +268,7 @@ export function createNcmTogetherRoutes(ctx) {
           return true;
         }
       } catch (err) {
-        sendJson({ ok: false, error: err?.message ?? String(err) }, 200);
+        sendJson({ ok: false, error: err?.message ?? String(err) }, Number(err?.statusCode) >= 400 ? Number(err.statusCode) : 400);
         return true;
       }
     }

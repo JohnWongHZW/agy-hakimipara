@@ -12,6 +12,7 @@ export function initSqliteMemorySchema(db, log = () => {}) {
     PRAGMA busy_timeout = 5000;
     PRAGMA temp_store = MEMORY;
     PRAGMA cache_size = -16000;
+    PRAGMA mmap_size = 67108864;
 
     CREATE TABLE IF NOT EXISTS raw_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -24,6 +25,7 @@ export function initSqliteMemorySchema(db, log = () => {}) {
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_raw_scope_time ON raw_events(scope, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_raw_lower_scope_time ON raw_events(LOWER(scope), created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_raw_group_user ON raw_events(group_id, user_id, created_at DESC);
 
     CREATE VIRTUAL TABLE IF NOT EXISTS raw_events_fts USING fts5(
@@ -422,6 +424,7 @@ export function initSqliteMemorySchema(db, log = () => {}) {
       ON role_persona_diaries(role_name, peer_key, created_at DESC, id DESC);
 
     CREATE INDEX IF NOT EXISTS idx_facts_active_vis ON memory_facts(archived, scope, visibility, owner_uid);
+    CREATE INDEX IF NOT EXISTS idx_facts_lower_scope_time ON memory_facts(LOWER(scope), archived, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_facts_recall_date
       ON memory_facts(event_date,scope,owner_uid) WHERE archived=0 AND event_date<>'';
     CREATE INDEX IF NOT EXISTS idx_facts_recall_rank

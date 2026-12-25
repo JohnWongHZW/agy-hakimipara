@@ -1,3 +1,5 @@
+import { createExtensionVoiceDeliveryTicket } from '../routes/route-guards.js';
+import { notifySessionUnreadAdvancement } from '../routes/http-abort-and-error-helpers.js';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { rememberIncomingRef } from './group-member-reply-resolver.js';
@@ -135,6 +137,7 @@ export function createWakePromptAndScheduler(deps) {
       rememberIncomingRef(key, msg);
     }
     st.lastUnreadSeq = msg.seq;
+    notifySessionUnreadAdvancement(st);
     st.lastIncomingAt = Date.now();
     if (checkOwnerChat(key)) {
       onOwnerPrivateIncomingV2(key, st, plainContent || textContent);
@@ -951,19 +954,31 @@ export function createWakePromptAndScheduler(deps) {
     } else if (reason === 'poke') {
       resultPrompt = `${effBase}【唤醒】${key}\n原因：有人拍了一拍（可能拍了你，也可能拍了别人）。\n先看未读/最近消息里的 [拍一拍] 事件：如果是拍你，可以自然回应一句（想顺手拍回去可直接在标签加 poke="对方QQ号或昵称"，如 <cat-reply seq="快照readThroughSeq" poke="对方昵称">回应内容</cat-reply>，或只回拍不说话 <cat-silent seq="快照readThroughSeq" poke="对方昵称"/>，也可调 qq_send_poke(key, targetUserId, throughSeq)）；如果是拍别人，觉得有趣也可以接梗。除了回应，偶尔也可以主动戳一下正在聊的人/熟人，像真人手贱/提醒/逗一下，但别频繁。不想接就直接 <cat-silent seq="快照readThroughSeq"/> 安静收尾。`;
     } else if (reason === 'group_increase') {
-      resultPrompt = `${effBase}【唤醒】${key}\n原因：有新成员加入群聊。\n查看未读消息里的 [新人入群] 事件，用符合人设的简短语气欢迎一下新人（并用 throughSeq 一步收尾）；若群里刚好冷场或不想插话，也可 qq_mark_read 收尾。`;
+      const giFinish = (fastTagEnabled && turnRoPolicy.enforceTextReadOnly)
+        ? '直接输出 <cat-reply seq="快照readThroughSeq">欢迎内容</cat-reply>；若群里冷场或不想插话，输出 <cat-silent seq="快照readThroughSeq"/> 收尾。'
+        : '用符合人设的简短语气欢迎一下新人（并用 throughSeq 一步收尾）；若群里刚好冷场或不想插话，也可 qq_mark_read 或 <cat-silent seq="快照readThroughSeq"/> 收尾。';
+      resultPrompt = `${effBase}【唤醒】${key}\n原因：有新成员加入群聊。\n查看未读消息里的 [新人入群] 事件，${giFinish}`;
     } else if (reason === 'fact_check' || reason === 'fact_check_auto') {
       const pendingFc = pendingFactCheckByKey.get(key);
       const recentUnread = Array.isArray(st.unread) ? st.unread.slice(-5) : [];
       const recentFwdIds = [...new Set(recentUnread.flatMap((m) => (Array.isArray(m?.forwardIds) ? m.forwardIds : [])))];
       const recentHasMedia = recentUnread.some((m) => m?.hasMedia || (Array.isArray(m?.media) && m.media.length > 0));
-      const directiveText = pendingFc?.directive || buildFactCheckDirective({
-        mode: reason === 'fact_check_auto' ? 'auto' : 'manual',
+      const isFcAuto = reason === 'fact_check_auto';
+      let directiveText = pendingFc?.directive || buildFactCheckDirective({
+        mode: isFcAuto ? 'auto' : 'manual',
         sender: '群友',
         hasForward: recentFwdIds.length > 0,
         forwardIds: recentFwdIds,
         hasMedia: recentHasMedia,
+        enforceTextReadOnly: Boolean(turnRoPolicy.enforceTextReadOnly),
+        fastTagEnabled: Boolean(fastTagEnabled),
       });
+      if (pendingFc?.directive && turnRoPolicy.enforceTextReadOnly) {
+        directiveText = directiveText
+          .replace(/4\.\s*(?:反杠精铁律|主动求真收尾)[^\n]*/, isFcAuto
+            ? '4. 反杠精铁律（零写安全省流模式）：当前为自动静默嗅探且禁止调用 qq_send_message / qq_mark_read——只有在查证后确凿属于「❌ 谣言 / ⚠️ 夸大/断章取义 / 🕒 旧闻翻炒」时才输出 `<cat-reply seq="快照readThroughSeq">辟谣内容</cat-reply>`；若内容属实或暂无定论，直接输出 `<cat-silent seq="快照readThroughSeq"/>` 闭嘴潜水！'
+            : '4. 主动求真收尾（零写安全省流模式）：无论属于五档中的哪一档，查证后都直接输出 `<cat-reply seq="快照readThroughSeq">求真答复</cat-reply>` 给出清晰答复（严禁调用 qq_send_message）。');
+      }
       resultPrompt = `${effBase}【唤醒 · 基米求真任务】${key}\n原因：${reason}\n${directiveText}`;
     } else if (reason === 'idiom_analyze') {
       const pendingIdiom = pendingIdiomByKey?.get(key);
@@ -972,9 +987,11 @@ export function createWakePromptAndScheduler(deps) {
       const directiveText = isFresh
         ? pendingIdiom.directive
         : '请查看未读消息里的成语查询请求，核实准确拼音、含义与一条现代样句后，按纯文本「📖 成语（拼音） / 【释义】 / 【样句】」格式简洁回复。';
-      const finishTip = fastTagEnabled
-        ? '完成后请直接单轮输出 <cat-reply seq="快照readThroughSeq">回复内容</cat-reply>（若需先联网核实，调用 web_search 后再回复；已调 qq_send_message 收尾则仅输出单个句号「。」）。'
-        : '请调用 qq_send_message 带上 throughSeq 回复并完成收尾，结束后仅输出单个句号「。」。';
+      const finishTip = (fastTagEnabled && turnRoPolicy.enforceTextReadOnly)
+        ? '完成后请直接输出 <cat-reply seq="快照readThroughSeq">回复内容</cat-reply>（若需先联网核实，调用 web_search 后再输出标签，严禁调用 qq_send_message）。'
+        : (fastTagEnabled
+          ? '完成后请直接单轮输出 <cat-reply seq="快照readThroughSeq">回复内容</cat-reply>（若需先联网核实，调用 web_search 后再回复；已调 qq_send_message 收尾则仅输出单个句号「。」）。'
+          : '请调用 qq_send_message 带上 throughSeq 回复并完成收尾，结束后仅输出单个句号「。」。');
       resultPrompt = `${effBase}【唤醒 · 成语解析任务】${key}\n原因：idiom_analyze\n${directiveText}\n${finishTip}`;
     } else if (/^(?:ncmSoloOpen|ncm_solo_open)\b/i.test(reason)) {
       const ev = pendingNcmEventByKey.get(key) || null;
@@ -1147,9 +1164,22 @@ export function createWakePromptAndScheduler(deps) {
       }
       const replySource = !retry && ownerWake && !ownerContext?.isTargetKey?.(key)
         ? ownerReplySource(key, st, isOwnerQqSessionKey?.(key)) : null;
+      const livePort = Number(cfg?.consolePort || cfg?.port) || 3847;
+      let voiceDelivery = null;
+      if (key && !/^wechat:/i.test(String(key))) {
+        try {
+          const issued = createExtensionVoiceDeliveryTicket({ sessionKey: key, extensionId: 'wake_hook' });
+          voiceDelivery = {
+            callbackUrl: `http://127.0.0.1:${livePort}/api/socialV2/ext-deliver-voice`,
+            deliveryTicket: issued.ticket,
+            expiresAt: issued.expiresAt,
+          };
+        } catch {}
+      }
       const wakeHook = await extensionManager.runHook('onBeforeWake', {
         sessionKey: key, reason, unreadCount: Array.isArray(st.unread) ? st.unread.length : 0,
         isOwnerSession: ownerWake, recentUserText,
+        ...(voiceDelivery ? { voiceDelivery } : {}),
       }, { heartSnapshot, replySource });
       if (replySource && typeof wakeHook?.replyDelivery === 'function') {
         replyDelivery = { source: replySource, deliver: wakeHook.replyDelivery };

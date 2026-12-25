@@ -483,7 +483,6 @@ export function createRemoteTaskRunner({
     const sub = String(m[2] || '').toLowerCase();
     const rest = String(m[3] || '').trim();
     if (sub === 'pause') return { action: 'pause' };
-    if (sub === 'continue' || sub === 'resume') return { action: 'continue', taskText: rest };
     if (sub === 'cancel') return { action: 'cancel' };
     if (sub === 'end') return { action: 'end' };
     if (sub === 'status') return { action: 'status' };
@@ -494,6 +493,7 @@ export function createRemoteTaskRunner({
       modelOverride = normalizeModelFlag(modelM[1]);
       taskText = String(modelM[2] || '').trim();
     }
+    if (sub === 'continue' || sub === 'resume') return { action: 'continue', modelOverride, taskText };
     if (sub === 'new') return { action: 'new', modelOverride, taskText };
     return { action: 'mt', modelOverride, taskText };
   }
@@ -506,6 +506,7 @@ export function createRemoteTaskRunner({
     prev.model = task.model || prev.model;
     if (userId) prev.userId = String(userId);
     prev.updatedAt = Date.now();
+    schedulePersist();
   }
   function getMultiturnRunningTask(mt) {
     if (!mt) return null;
@@ -612,6 +613,19 @@ export function createRemoteTaskRunner({
           .filter(Boolean)
           .slice(-MAX_RECENT_TASKS_HISTORY)
           .map(serializeTaskForState),
+        multiturnSessions: [...multiturnSessions.entries()]
+          .filter(([k, v]) => k && v && v.active)
+          .map(([k, v]) => ({
+            sessionKey: k,
+            active: true,
+            paused: Boolean(v.paused),
+            taskId: String(v.taskId || ''),
+            rootTaskId: String(v.rootTaskId || ''),
+            conversationId: String(v.conversationId || ''),
+            model: String(v.model || ''),
+            userId: String(v.userId || ''),
+            updatedAt: Number(v.updatedAt) || Date.now(),
+          })),
       };
       const tmpFile = `${stateFilePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
       fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), { mode: 0o600 });
@@ -701,6 +715,25 @@ export function createRemoteTaskRunner({
         };
         tasksById.set(tid, rec);
         if (!recentTaskIds.includes(tid)) recentTaskIds.push(tid);
+      }
+      if (Array.isArray(raw.multiturnSessions)) {
+        for (const ms of raw.multiturnSessions) {
+          if (!ms || typeof ms !== 'object' || !ms.active) continue;
+          const sk = normalizeSessionKeyForRouting(ms.sessionKey);
+          if (!sk) continue;
+          const ts = Number(ms.updatedAt) || now;
+          if ((now - ts) > maxHistoryAgeMs) continue;
+          multiturnSessions.set(sk, {
+            active: true,
+            paused: Boolean(ms.paused),
+            taskId: normalizeTaskIdToken(ms.taskId) || '',
+            rootTaskId: normalizeTaskIdToken(ms.rootTaskId) || '',
+            conversationId: String(ms.conversationId || ''),
+            model: String(ms.model || ''),
+            userId: String(ms.userId || ''),
+            updatedAt: ts,
+          });
+        }
       }
     } catch {}
   }
@@ -2046,6 +2079,7 @@ export function createRemoteTaskRunner({
         }
         existingMt.paused = true;
         existingMt.updatedAt = Date.now();
+        schedulePersist(true);
         const runningMt = getMultiturnRunningTask(existingMt);
         await sendDirectIm(
           sessionKey,
@@ -2078,6 +2112,7 @@ export function createRemoteTaskRunner({
         const runningMt = getMultiturnRunningTask(existingMt);
         if (runningMt) await cancelTask(runningMt.taskId, sessionKey);
         multiturnSessions.delete(normSessionKey);
+        schedulePersist(true);
         await sendDirectIm(sessionKey, '✅ 已结束连续多轮任务会话，已恢复正常日常聊天。');
         return { handled: true };
       }
@@ -2088,6 +2123,8 @@ export function createRemoteTaskRunner({
         }
         existingMt.paused = false;
         existingMt.updatedAt = Date.now();
+        if (mtCmd.modelOverride) existingMt.model = mtCmd.modelOverride;
+        schedulePersist(true);
         if (!mtCmd.taskText) {
           const runningMt = getMultiturnRunningTask(existingMt);
           await sendDirectIm(
@@ -2104,7 +2141,7 @@ export function createRemoteTaskRunner({
           platform: incomingChannel === 'wechat' ? 'wechat' : 'qq',
           userId,
           taskText: mtCmd.taskText,
-          modelOverride: '',
+          modelOverride: mtCmd.modelOverride || '',
           initialTaintReasons: [],
           reuseTarget,
           routingReason: reuseTarget ? 'multiturn_continue' : 'multiturn_new',
@@ -2113,6 +2150,10 @@ export function createRemoteTaskRunner({
         return { handled: true };
       }
       if (mtCmd.action === 'new') {
+        const prevRunningMt = existingMt ? getMultiturnRunningTask(existingMt) : null;
+        if (prevRunningMt) {
+          await cancelTask(prevRunningMt.taskId, sessionKey);
+        }
         const nextMt = {
           active: true,
           paused: false,
@@ -2124,6 +2165,7 @@ export function createRemoteTaskRunner({
           updatedAt: Date.now(),
         };
         multiturnSessions.set(normSessionKey, nextMt);
+        schedulePersist(true);
         if (!mtCmd.taskText) {
           await sendDirectIm(sessionKey, '🆕 已轮换为全新连续任务会话，下一条追问将自动新建 Antigravity 会话。');
           return { handled: true };

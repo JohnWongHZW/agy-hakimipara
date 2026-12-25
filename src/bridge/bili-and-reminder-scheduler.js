@@ -711,12 +711,26 @@ export function createBiliAndReminderRuntime(deps) {
     reportOnebotHealth();
   }
 
+  let onebotBootTimer = null;
+  let onebotPollTimer = null;
+  let onebotReportTimer = null;
+
+  function stopOnebotWatch() {
+    if (onebotBootTimer) { clearTimeout(onebotBootTimer); onebotBootTimer = null; }
+    if (onebotPollTimer) { clearInterval(onebotPollTimer); onebotPollTimer = null; }
+    if (onebotReportTimer) { clearInterval(onebotReportTimer); onebotReportTimer = null; }
+    onebotWatchStarted = false;
+  }
+
   function startOnebotWatch() {
     if (onebotWatchStarted) return;
     onebotWatchStarted = true;
-    setTimeout(() => { void pollOnebotStatus(); }, 4000);
-    setInterval(() => { void pollOnebotStatus(); }, ONEBOT_STATUS_POLL_MS);
-    setInterval(reportOnebotHealth, 30_000);
+    onebotBootTimer = setTimeout(() => { void pollOnebotStatus(); }, 4000);
+    onebotBootTimer.unref?.();
+    onebotPollTimer = setInterval(() => { void pollOnebotStatus(); }, ONEBOT_STATUS_POLL_MS);
+    onebotPollTimer.unref?.();
+    onebotReportTimer = setInterval(reportOnebotHealth, 30_000);
+    onebotReportTimer.unref?.();
   }
 
   return {
@@ -733,6 +747,7 @@ export function createBiliAndReminderRuntime(deps) {
     onebotHealthSnapshot,
     reportOnebotHealth,
     pollOnebotStatus,
+    stopOnebotWatch,
     startOnebotWatch,
   };
 }

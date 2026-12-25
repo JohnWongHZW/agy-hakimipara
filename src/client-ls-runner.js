@@ -23,6 +23,8 @@ import {
   UNSUPPORTED_CONV_SERVICE_ADDRS,
   TRAJECTORY_BASELINE_CACHE,
   TRAJECTORY_BASELINE_TTL_MS,
+  bindTrajectoryBaselineStateDir,
+  lookupCachedTrajectoryBaseline,
   rememberTrajectoryBaseline,
   forgetTrajectoryBaseline,
   resolveTranscriptFile,
@@ -513,18 +515,13 @@ async function runClientTurn({
       observationBaseline = disk?.entries ?? [];
       baselineCount = observationBaseline.length;
       maxDiskStepIdx = disk?.maxStep ?? -1;
+      if (stateDir) bindTrajectoryBaselineStateDir(stateDir);
       if (baselineCount === 0) {
-        const trajCacheKey = `${endpoint.address}::${convId}`;
-        const cachedBaseline = TRAJECTORY_BASELINE_CACHE.get(trajCacheKey);
-        if (
-          cachedBaseline
-          && cachedBaseline.rawLen > 0
-          && (Date.now() - (Number(cachedBaseline.updatedAt) || 0)) < TRAJECTORY_BASELINE_TTL_MS
-        ) {
-          rawTrajBaselineLen = cachedBaseline.rawLen;
+        const cachedLen = lookupCachedTrajectoryBaseline(endpoint.address, convId);
+        if (cachedLen > 0) {
+          rawTrajBaselineLen = cachedLen;
           usedCachedTrajBaseline = true;
         } else {
-          if (cachedBaseline) TRAJECTORY_BASELINE_CACHE.delete(trajCacheKey);
           try {
             const preTraj = await callClientLsRpc(
               endpoint,
@@ -535,6 +532,9 @@ async function runClientTurn({
             );
             const preSteps = preTraj?.trajectory?.steps;
             rawTrajBaselineLen = Array.isArray(preSteps) ? preSteps.length : 0;
+            if (rawTrajBaselineLen > 0) {
+              rememberTrajectoryBaseline(endpoint.address, convId, rawTrajBaselineLen);
+            }
           } catch {}
         }
       }

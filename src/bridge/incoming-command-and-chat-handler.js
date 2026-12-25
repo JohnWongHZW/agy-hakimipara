@@ -1,3 +1,4 @@
+import { notifySessionUnreadAdvancement } from '../routes/http-abort-and-error-helpers.js';
 import { noteSimpleQuestion } from './simple-question-budget.js';
 import { liveReplyInput } from './reply-ticket.js';
 import { loadMonitor } from '../load-monitor.js';
@@ -612,10 +613,15 @@ export function createIncomingCommandAndChatHandler({
           }
         } catch {}
       })();
+      let ncmFastTimer = null;
       await Promise.race([
         autoJoinTask,
-        new Promise((resolve) => setTimeout(resolve, 2200)),
+        new Promise((resolve) => {
+          ncmFastTimer = setTimeout(resolve, 250);
+          ncmFastTimer.unref?.();
+        }),
       ]);
+      if (ncmFastTimer) clearTimeout(ncmFastTimer);
     }
     const roleState = readRoleState();
 
@@ -1002,6 +1008,9 @@ export function createIncomingCommandAndChatHandler({
     if (getCurrentMode() !== 'reserved2') return;
     if (getSocialV2().paused) return;
     if (typeof isPokeBlockedByOverride === 'function' && isPokeBlockedByOverride(key)) return;
+    // Issue #262: 群聊拍其他人仅保留拍一拍上下文记录，不触发首次 bootstrap 或 poke 唤醒；
+    // 私聊若网关显式上报了 targetId 与 selfId 且目标非自身（如对方拍自己），同样不触发唤醒。
+    if (kind === 'group' ? !targetIsSelf : (Boolean(targetId) && selfId != null && !targetIsSelf)) return;
     const st = getSocialV2State(key);
     if (!st.bootstrapSent) {
       st.bootstrapSent = true;
@@ -1277,6 +1286,7 @@ export function createIncomingCommandAndChatHandler({
           const um = buildExtHistoryUserMessage();
           const nextSeq = (stHist.lastUnreadSeq || 0) + 1;
           stHist.lastUnreadSeq = nextSeq;
+          notifySessionUnreadAdvancement(stHist);
           if (Array.isArray(stHist.unread) && stHist.unread.length === 0) {
             stHist.lastReadThroughSeq = Math.max(Number(stHist.lastReadThroughSeq) || 0, nextSeq);
           }

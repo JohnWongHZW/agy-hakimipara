@@ -1573,7 +1573,7 @@ export function createSqliteMemoryEngine({
     for (const r of rows) {
       try {
         const vec = await embedFn(r.content);
-        if (Array.isArray(vec) && vec.length > 0 && upsertFactEmbedding({ factId: r.id, model: cleanModel, vector: vec })) {
+        if (Array.isArray(vec) && vec.length > 0 && upsertFactEmbedding({ factId: r.id, model: cleanModel, vector: vec, expectedContent: r.content })) {
           embedded += 1;
           if (r.prev_model && r.prev_model !== cleanModel) upgraded += 1;
         } else {
@@ -2430,6 +2430,7 @@ export function createSqliteMemoryEngine({
     // Read metadata, misses and matched facts from one snapshot. Never keep a
     // transaction open across the asynchronous embedding request.
     db.exec('SAVEPOINT vector_recall');
+    let vectorSnapClean = false;
     try {
       const filters = `f.archived = 0 AND ${noInjectClauseF} AND ${visClause}`;
       const vectorLimit = 150;
@@ -2456,7 +2457,10 @@ export function createSqliteMemoryEngine({
           ORDER BY f.importance DESC, f.updated_at DESC LIMIT ?
         `).all(...scopes, ...ownerArgs, queryVec.length, vectorLimit);
       }
-      if (!embRows.length) return textHits.slice(0, lim);
+      if (!embRows.length) {
+        vectorSnapClean = true;
+        return textHits.slice(0, lim);
+      }
 
       if (embRows.length === vectorLimit && historyBudgetMs > 0) {
         historyJob = {
@@ -2484,8 +2488,12 @@ export function createSqliteMemoryEngine({
           candidateMap.set(row.id, row);
         }
       }
+      vectorSnapClean = true;
     } finally {
-      db.exec('RELEASE vector_recall');
+      try {
+        if (!vectorSnapClean) db.exec('ROLLBACK TO vector_recall');
+        db.exec('RELEASE vector_recall');
+      } catch {}
     }
 
     if (historyJob) {
@@ -3133,7 +3141,7 @@ export function createSqliteMemoryEngine({
     getSqlitePragmaSnapshot,
     setQuerySlangFn,
     episodes,
-    lastSleepTime: () => db.prepareCached('SELECT ran_at FROM sleep_runs ORDER BY id DESC LIMIT 1').get()?.ran_at || 0,
+    lastSleepTime: () => (closed ? 0 : (db.prepareCached('SELECT ran_at FROM sleep_runs ORDER BY id DESC LIMIT 1').get()?.ran_at || 0)),
     getSchemaVersion,
     createHotBackup,
     recordEvent,

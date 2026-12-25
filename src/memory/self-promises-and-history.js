@@ -371,24 +371,39 @@ export function createSelfPromisesAndHistoryMethods({
   }
 
 
+  const WORD_GRAPH_CACHE_MAX = 128;
+  function putWordGraphCache(key, val) {
+    if (wordGraphCache.has(key)) wordGraphCache.delete(key);
+    wordGraphCache.set(key, val);
+    while (wordGraphCache.size > WORD_GRAPH_CACHE_MAX) {
+      const oldestKey = wordGraphCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      wordGraphCache.delete(oldestKey);
+    }
+  }
+
   function getWordGraph(scope = '') {
     if (isClosed() || !scope) return null;
     const canonScope = expandQqCompatibleScopes(String(scope).trim())[0] || String(scope).trim();
-    if (wordGraphCache.has(canonScope)) return wordGraphCache.get(canonScope);
+    if (wordGraphCache.has(canonScope)) {
+      const hit = wordGraphCache.get(canonScope);
+      putWordGraphCache(canonScope, hit);
+      return hit;
+    }
     try {
       const compat = expandQqCompatibleScopes(canonScope);
       const row = db.prepareCached(
         `SELECT snapshot_json FROM cat_word_graphs WHERE scope IN (${compat.map(() => '?').join(', ')}) ORDER BY updated_at DESC LIMIT 1`,
       ).get(...compat);
       if (!row?.snapshot_json) {
-        wordGraphCache.set(canonScope, null);
+        putWordGraphCache(canonScope, null);
         return null;
       }
       const g = WordGraph.fromSnapshot(JSON.parse(row.snapshot_json));
-      wordGraphCache.set(canonScope, g);
+      putWordGraphCache(canonScope, g);
       return g;
     } catch {
-      wordGraphCache.set(canonScope, null);
+      putWordGraphCache(canonScope, null);
       return null;
     }
   }
@@ -418,7 +433,7 @@ export function createSelfPromisesAndHistoryMethods({
       VALUES (?, ?, ?)
       ON CONFLICT(scope) DO UPDATE SET snapshot_json = excluded.snapshot_json, updated_at = excluded.updated_at
     `).run(canonScope, snapJson, Number(nowMs) || Date.now());
-    wordGraphCache.set(canonScope, g);
+    putWordGraphCache(canonScope, g);
     return g;
   }
 

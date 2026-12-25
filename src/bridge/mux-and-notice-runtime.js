@@ -895,6 +895,10 @@ export function createMuxAndNoticeRuntime({
                                         const liveEntry = vRes.fallbackText
                                           ? String(vRes.cleanText || bubbles[0])
                                           : `[语音] ${String(vRes.cleanText || bubbles[0])}`;
+                                        if (vRes.fallbackText) {
+                                          const stFb = getSocialV2State(key);
+                                          if (stFb) stFb.lastDeliveryFeedback = { mode: 'voice_fallback_text', at: Date.now() };
+                                        }
                                         emitFastReplyLive(api, {
                                           sessionId: frame.sessionId,
                                           key,
@@ -905,7 +909,12 @@ export function createMuxAndNoticeRuntime({
                                       }
                                     } catch (vErr) {
                                       if (avGuard?.voiceCommitted) { autoVoiceHandled = true; acceptedTailCnt = 1; }
-                                      else { avGuard?.markTextFallback?.(); log(`[tts] ${key} 极速标签回复自动转语音降级为文字发送（${vErr?.message ?? vErr}）`); }
+                                      else {
+                                        avGuard?.markTextFallback?.();
+                                        const stFb = getSocialV2State(key);
+                                        if (stFb) stFb.lastDeliveryFeedback = { mode: 'voice_fallback_text', at: Date.now() };
+                                        log(`[tts] ${key} 极速标签回复自动转语音降级为文字发送（${vErr?.message ?? vErr}）`);
+                                      }
                                     }
                                   }
                                 }

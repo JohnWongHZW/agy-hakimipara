@@ -1,3 +1,4 @@
+import { notifySessionUnreadAdvancement } from '../routes/http-abort-and-error-helpers.js';
 import { hasSoupReveal } from '../tabletop-games.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -103,6 +104,7 @@ export function createSnapshotAndNoticesRuntime({
       time: Date.now(),
     };
     st.lastUnreadSeq = msg.seq;
+    notifySessionUnreadAdvancement(st);
     st.lastIncomingAt = Date.now();
     if ((typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key)) {
       onOwnerPrivateIncomingV2(key, st, msgText);
@@ -217,6 +219,7 @@ export function createSnapshotAndNoticesRuntime({
       if (textStr || plainStr) {
         const seq = (Number.isSafeInteger(st.lastUnreadSeq) ? st.lastUnreadSeq : 0) + 1;
         st.lastUnreadSeq = seq;
+        notifySessionUnreadAdvancement(st);
         const sender = (typeof sanitizeDisplayName === 'function' ? sanitizeDisplayName(userMessage.sender) : String(userMessage.sender || '').trim())
           || String(userMessage.userId ?? '未知');
         const isOwner = Boolean(userMessage.isOwner);
@@ -320,6 +323,7 @@ export function createSnapshotAndNoticesRuntime({
     const list = Array.isArray(messages) ? messages : [];
     const msgIds = Array.isArray(messages?.messageIds) ? messages.messageIds : [];
     const activeScopeId = ownerContext?.isTargetKey?.(key) ? ownerContext.getActiveScopeId(key) : '';
+    const selfAfterSeq = Math.max(Number(st.lastReadSeq) || 0, Number(st.seq) || 0);
     const deliveredTexts = [];
     for (let i = 0; i < list.length; i++) {
       const rawStr = String(list[i] ?? '').trim();
@@ -329,6 +333,7 @@ export function createSnapshotAndNoticesRuntime({
       st.recentMessages.push({
         ...(msgIdStr ? { messageId: msgIdStr } : {}),
         ...(activeScopeId ? { scopeId: activeScopeId } : {}),
+        afterSeq: selfAfterSeq,
         sender: '我',
         text: msgText,
         plain: msgText,
@@ -338,6 +343,9 @@ export function createSnapshotAndNoticesRuntime({
         isSelf: true,
         time: now + i * 1000,
       });
+    }
+    if (list.length > 0 && (!st.lastDeliveryFeedback || st.lastDeliveryFeedback.mode !== 'voice_fallback_text' || (now - (Number(st.lastDeliveryFeedback.at) || 0)) > 5000)) {
+      st.lastDeliveryFeedback = { mode: 'text', at: now };
     }
     if (!opts?.skipTrpgLog && list.length > 0 && trpgStore?.logs?.isRecording?.(key)) {
       const botName = (typeof getSelfDisplayName === 'function' && getSelfDisplayName()) || 'KP';
@@ -1072,7 +1080,9 @@ export function createSnapshotAndNoticesRuntime({
         : st.recentMessages;
       let recentCandidates = baseRecent
         .filter((m) => (!Number.isSafeInteger(m.seq) || !unread.has(m.seq))
-          && (!minRecentAfterSeq || (Number.isSafeInteger(m.seq) && m.seq > minRecentAfterSeq)));
+          && (!minRecentAfterSeq
+            || (Number.isSafeInteger(m.seq) && m.seq > minRecentAfterSeq)
+            || (m.isSelf === true && Number.isSafeInteger(m.afterSeq) && m.afterSeq >= minRecentAfterSeq)));
       const deltaSeen = (!minRecentAfterSeq && opts?.deltaSeenSeqs instanceof Set && opts.deltaSeenSeqs.size > 0)
         ? opts.deltaSeenSeqs
         : null;
@@ -1094,6 +1104,11 @@ export function createSnapshotAndNoticesRuntime({
       }
       for (const msg of recent.reverse()) if (!tryAdd('recent', msg)) break;
       packet.recent.reverse();
+    }
+    const lastFb = st.lastDeliveryFeedback;
+    if (lastFb && (Date.now() - (Number(lastFb.at) || 0)) <= 10 * 60 * 1000) {
+      if (lastFb.mode === 'voice') packet.lastSelfDelivery = '语音条';
+      else if (lastFb.mode === 'voice_fallback_text') packet.lastSelfDelivery = '文字（语音超时自动降级）';
     }
     return packet;
   }

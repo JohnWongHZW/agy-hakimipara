@@ -21,6 +21,7 @@ const COMPANION_MODULES = Object.freeze({
       'src/whale/id-store-and-config.js',
       'src/whale/outbox-and-transport.js',
       'src/whale/extension-and-admin-dispatch.js',
+      'src/whale/send-permission-and-status.js',
     ],
   },
   'src/trpg-dice.js': {
@@ -119,6 +120,9 @@ const COMPANION_MODULES = Object.freeze({
   'public/views/router.js': {
     before: [
       'public/views/overview-dashboard.js',
+    ],
+    after: [
+      'public/views/console-search.js',
     ],
   },
   'public/views/onboarding.js': {

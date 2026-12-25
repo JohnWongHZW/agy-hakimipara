@@ -10,7 +10,7 @@
  */
 import net from 'node:net';
 import { proxyAwareFetch } from './system-proxy.js';
-import { readZipBuffer } from './extension-market.js';
+import { readZipBuffer } from './extension-zip.js';
 
 export const MAX_REMOTE_IMPORT_BYTES = 20 * 1024 * 1024;
 const DEFAULT_REPO = 'LeisureLake/agy-hakimipara';

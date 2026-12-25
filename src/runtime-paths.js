@@ -102,7 +102,7 @@ function isNodeVersionStringCompatible(verStr) {
   const parts = String(verStr || '').trim().replace(/^v/i, '').split('.').map(Number);
   const maj = parts[0] || 0;
   const min = parts[1] || 0;
-  return maj > 22 || (maj === 22 && min >= 5);
+  return maj > 22 || (maj === 22 && min >= 13);
 }
 
 function defaultProbeNodeSqliteCapable(candidatePath, statObj) {

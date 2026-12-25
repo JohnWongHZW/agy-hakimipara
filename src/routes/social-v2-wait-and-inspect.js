@@ -1,3 +1,4 @@
+import { attachRequestDisconnectGuard, waitForSessionActivityOrBudget } from './http-abort-and-error-helpers.js';
 import { sessionSendConfig } from '../send-limits.js';
 import { buildProviderMemoryBlock } from '../owner-context.js';
 /**
@@ -176,11 +177,25 @@ export function createWaitAndInspectRoutes(ctx) {
       const leaseStamp = Date.now();
       ctx.activeWaits.set(leaseKey, leaseStamp);
       // 只由「自己那一份租约」负责删除：超时接管后，旧等待结束时不能把新租约删掉。
-      const finishWait = () => { if (ctx.activeWaits.get(leaseKey) === leaseStamp) ctx.activeWaits.delete(leaseKey); };
-      req.on('close', finishWait);
-      // 响应关闭也兜底清租约：handler 中途抛错时由外层 catch 回一个 JSON，
-      // 那条路径不会经过下面的 finishWait()，会留下 15 分钟的假 429。
-      res.on('close', finishWait);
+      let unbindWaitClose = null;
+      const finishWait = () => {
+        if (ctx.activeWaits.get(leaseKey) === leaseStamp) ctx.activeWaits.delete(leaseKey);
+        if (typeof unbindWaitClose === 'function') {
+          const fn = unbindWaitClose;
+          unbindWaitClose = null;
+          fn();
+        }
+      };
+      const abortWaitListeners = new Set();
+      let aborted = false;
+      unbindWaitClose = attachRequestDisconnectGuard(req, res, () => {
+        aborted = true;
+        finishWait();
+        for (const fn of [...abortWaitListeners]) {
+          try { fn(); } catch {}
+        }
+      });
+      res?.on?.('finish', finishWait);
       const minQuietAfterNewMs = Number.isFinite(Number(waitCfg.minQuietAfterNewMs)) ? Math.max(0, Number(waitCfg.minQuietAfterNewMs)) : 10000;
       const suggestedQuietMs = Math.max(ctx.suggestQuietMsV2(st), minQuietAfterNewMs);
       const rawQuietMs = body.quietMs != null ? Number(body.quietMs) : suggestedQuietMs;
@@ -209,8 +224,10 @@ export function createWaitAndInspectRoutes(ctx) {
       const start = Date.now();
       let arrived = false;
       let lastNewAt = 0;
-      let aborted = false;
-      req.on('close', () => { aborted = true; });
+      const registerAbortWake = (fn) => {
+        abortWaitListeners.add(fn);
+        return () => abortWaitListeners.delete(fn);
+      };
       if (replyWait) {
         const incomingAt = () => {
           const value = Number(st.lastIncomingAt);
@@ -218,8 +235,6 @@ export function createWaitAndInspectRoutes(ctx) {
         };
         lastNewAt = incomingAt();
         let observedSeq = st.lastUnreadSeq || 0;
-        // Batch delay and model reading time already count towards quiet.
-        // New arrivals restart quiet, but timeoutMs remains a hard budget.
         while (!aborted && Date.now() - start < timeoutMs) {
           if ((st.lastUnreadSeq || 0) !== observedSeq) {
             observedSeq = st.lastUnreadSeq || 0;
@@ -227,10 +242,13 @@ export function createWaitAndInspectRoutes(ctx) {
           }
           const remaining = quietMs - (Date.now() - lastNewAt);
           if (remaining <= 0) break;
-          await ctx.sleep(Math.max(1, Math.min(100, remaining, timeoutMs - (Date.now() - start))));
+          const budgetLeft = Math.max(1, Math.min(remaining, timeoutMs - (Date.now() - start)));
+          await waitForSessionActivityOrBudget(st, budgetLeft, {
+            sleepFn: ctx.sleep,
+            fallbackTickMs: 200,
+            registerAbortWake,
+          });
         }
-        // A message may arrive during the final sleep, exactly at timeout.
-        // Its timestamp must still invalidate the previous quiet window.
         lastNewAt = incomingAt();
         arrived = (st.lastUnreadSeq || 0) > baseline;
       } else while (Date.now() - start < timeoutMs && !aborted) {
@@ -238,18 +256,26 @@ export function createWaitAndInspectRoutes(ctx) {
         if (nowSeq - baseline >= minNew) {
           arrived = true;
           lastNewAt = Date.now();
-          // 已等到新消息：继续等到“最后一条新消息之后 quietMs 内不再有新消息”再返回。
-          // 这里不再受原始 timeoutMs 限制，确保对方可能连续发消息时不会抢话。
           while (Date.now() - lastNewAt < quietMs && Date.now() - start < timeoutMs + maxQuietMs + 5000 && !aborted) {
             if ((st.lastUnreadSeq || 0) > nowSeq) {
               nowSeq = st.lastUnreadSeq || 0;
               lastNewAt = Date.now();
             }
-            await ctx.sleep(200);
+            const quietRemain = Math.max(1, quietMs - (Date.now() - lastNewAt));
+            await waitForSessionActivityOrBudget(st, quietRemain, {
+              sleepFn: ctx.sleep,
+              fallbackTickMs: 250,
+              registerAbortWake,
+            });
           }
           break;
         }
-        await ctx.sleep(300);
+        const waitRemain = Math.max(1, timeoutMs - (Date.now() - start));
+        await waitForSessionActivityOrBudget(st, waitRemain, {
+          sleepFn: ctx.sleep,
+          fallbackTickMs: 300,
+          registerAbortWake,
+        });
       }
       const waitedMs = Date.now() - start;
       const canonWaitKey = ctx.canonicalV2Key(key) ?? key;
@@ -789,13 +815,11 @@ export function createWaitAndInspectRoutes(ctx) {
         ? Math.min(60_000, Math.max(2_000, Math.round(Number(body.minTranscodeBudgetMs))))
         : 15_000;
       const abortCtrl = new AbortController();
-      const onConnClosed = () => {
-        if (!res?.writableEnded && !abortCtrl.signal.aborted) {
+      const unbindFwdDisconnect = attachRequestDisconnectGuard(req, res, () => {
+        if (!abortCtrl.signal.aborted) {
           abortCtrl.abort(new Error('client_disconnected'));
         }
-      };
-      req?.on?.('close', onConnClosed);
-      res?.on?.('close', onConnClosed);
+      });
       try {
         const visualMedia = media.filter((m) => m.kind !== 'video' && m.kind !== 'audio');
         const videoMedia = media.filter((m) => m.kind === 'video').slice(0, 2);
@@ -933,8 +957,7 @@ export function createWaitAndInspectRoutes(ctx) {
           sendJson({ ok: false, error: `转发媒体读取失败：${error?.message ?? error}` }, 500);
         }
       } finally {
-        req?.off?.('close', onConnClosed);
-        res?.off?.('close', onConnClosed);
+        unbindFwdDisconnect();
       }
       return true;
     }

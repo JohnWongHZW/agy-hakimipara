@@ -29,7 +29,7 @@ import {
   createZipBuffer,
   readZipBuffer,
   safeZipPath,
-} from './extension-market.js';
+} from './extension-zip.js';
 import { MARKET_SOURCE_FILE } from './extensions-loader.js';
 import { proxyAwareFetch } from './system-proxy.js';
 import { isRemoteExtensionSpec, resolveRemoteExtensionInput } from './market-remote-import.js';

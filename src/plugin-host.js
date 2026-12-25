@@ -1,3 +1,4 @@
+import net from 'node:net';
 /**
  * 无密钥独立子进程插件沙箱宿主 (src/plugin-host.js)
  *
@@ -13,6 +14,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isPrivateIp, validateFetchUrl } from './safe-fetch.js';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parsePlatformKey } from './platform-key.js';
@@ -153,6 +155,22 @@ export async function downloadOfficialAssetOnHost({
       const parsed = new URL(currentUrl);
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
         throw new Error(`重定向协议不受支持 (${parsed.protocol})`);
+      }
+      const cleanHost = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      if (
+        !cleanHost
+        || cleanHost === 'localhost'
+        || cleanHost.endsWith('.localhost')
+        || cleanHost.endsWith('.local')
+        || cleanHost.endsWith('.internal')
+        || cleanHost === 'metadata.google.internal'
+        || (net.isIP(cleanHost) !== 0 && isPrivateIp(cleanHost))
+      ) {
+        stage = 'redirect_ssrf_blocked';
+        throw new Error(`安全拦截：禁止下载重定向至私网或本机回环地址 (${cleanHost})`);
+      }
+      if (fetchImpl === fetch) {
+        await validateFetchUrl(currentUrl);
       }
       const ac = new AbortController();
       const onOuterAbort = () => ac.abort(signal?.reason || new Error('aborted'));
@@ -516,42 +534,51 @@ export function createSandboxedPluginHost({
             ? path.join(resolvedHome, '.hakimi-downloads')
             : path.join(os.tmpdir(), 'hakimi-plugin-downloads');
           const dedupKey = `${dlBase}::${reqAssetId}`;
-          let sharedJob = inFlightHostAssetDownloads.get(dedupKey);
-          if (!sharedJob) {
+          let sharedEntry = inFlightHostAssetDownloads.get(dedupKey);
+          if (!sharedEntry) {
             const ac = new AbortController();
             activeHostDownloads.add(ac);
-            sharedJob = downloadOfficialAssetOnHost({
+            const entry = { promise: null, waiters: 0, copiedAny: false, sharedTempPath: '' };
+            entry.promise = downloadOfficialAssetOnHost({
               assetId: reqAssetId,
               stagingDir: dlBase,
               fetchImpl,
               connectTimeoutMs: downloadConnectTimeoutMs,
               chunkIdleTimeoutMs: downloadChunkIdleTimeoutMs,
               signal: ac.signal,
+            }).then((dlRes) => {
+              entry.sharedTempPath = dlRes?.tempFilePath || '';
+              return dlRes;
             }).finally(() => {
               activeHostDownloads.delete(ac);
               inFlightHostAssetDownloads.delete(dedupKey);
             });
-            inFlightHostAssetDownloads.set(dedupKey, sharedJob);
+            sharedEntry = entry;
+            inFlightHostAssetDownloads.set(dedupKey, sharedEntry);
           }
-          void sharedJob.then((dlRes) => {
+          sharedEntry.waiters += 1;
+          void sharedEntry.promise.then((dlRes) => {
             let replyPayload = dlRes;
             if (dlRes?.tempFilePath && fs.existsSync(dlRes.tempFilePath)) {
               const copyPath = `${dlRes.tempFilePath}.${callId}.part`;
               try {
                 fs.copyFileSync(dlRes.tempFilePath, copyPath);
                 replyPayload = { ...dlRes, tempFilePath: copyPath };
+                sharedEntry.copiedAny = true;
               } catch {}
             }
             if (!writeChildStdin(proc, { hostReplyId: callId, ok: true, result: replyPayload })) {
-              if (replyPayload?.tempFilePath) {
+              if (replyPayload?.tempFilePath && replyPayload !== dlRes) {
                 try { fs.unlinkSync(replyPayload.tempFilePath); } catch {}
               }
             }
-            if (replyPayload !== dlRes && dlRes?.tempFilePath) {
-              try { fs.unlinkSync(dlRes.tempFilePath); } catch {}
-            }
           }).catch((dlErr) => {
             writeChildStdin(proc, { hostReplyId: callId, ok: false, error: dlErr?.message || String(dlErr) });
+          }).finally(() => {
+            sharedEntry.waiters -= 1;
+            if (sharedEntry.waiters <= 0 && sharedEntry.copiedAny && sharedEntry.sharedTempPath) {
+              try { fs.unlinkSync(sharedEntry.sharedTempPath); } catch {}
+            }
           });
           continue;
         }

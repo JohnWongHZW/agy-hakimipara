@@ -42,33 +42,61 @@ function isPidAliveBestEffort(pid) {
   }
 }
 
+function isValidGithubRepoSlug(slug = '') {
+  const s = String(slug ?? '').trim();
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(s)) return false;
+  const [owner, name] = s.split('/');
+  if (!owner || !name || owner === '.' || owner === '..' || name === '.' || name === '..') return false;
+  return true;
+}
+
+function createRelativeSyncFilter(baseRoot) {
+  const resolvedBase = path.resolve(baseRoot);
+  return (p) => {
+    const strP = String(p || '');
+    if (strP.endsWith('.tmp') || strP.endsWith('.bak')) return false;
+    const rel = path.relative(resolvedBase, path.resolve(strP));
+    if (!rel || rel.startsWith('..')) return true;
+    return !rel.split(/[\\/]+/).includes('node_modules');
+  };
+}
+
 export function acquireSelfUpdateLock(dstDir, meta = {}) {
   if (!dstDir) return '';
+  fs.mkdirSync(dstDir, { recursive: true });
   const lockPath = path.join(dstDir, SELF_UPDATE_LOCK_FILE);
-  try {
-    if (fs.existsSync(lockPath)) {
+  const payloadStr = `${JSON.stringify({
+    pid: process.pid,
+    startedAt: Date.now(),
+    version: String(meta?.version || ''),
+    commitSha: String(meta?.commitSha || ''),
+  })}\n`;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fs.writeFileSync(lockPath, payloadStr, { encoding: 'utf8', flag: 'wx' });
+      return lockPath;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') {
+        throw new Error(`无法创建热更新排他锁 (${lockPath}): ${err?.message ?? err}`);
+      }
       try {
         const prev = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
         const ageMs = Date.now() - Number(prev?.startedAt || 0);
         if (ageMs < SELF_UPDATE_LOCK_STALE_MS && prev?.pid && prev.pid !== process.pid && isPidAliveBestEffort(prev.pid)) {
           throw new Error(`检测到另一进程 (PID ${prev.pid}) 正在执行热更新，请稍后再试。`);
         }
-      } catch (e) {
-        if (/正在执行热更新/.test(String(e?.message || ''))) throw e;
+      } catch (parseOrBusyErr) {
+        if (/正在执行热更新/.test(String(parseOrBusyErr?.message || ''))) throw parseOrBusyErr;
+      }
+      try {
+        fs.rmSync(lockPath, { force: true });
+      } catch (rmErr) {
+        throw new Error(`无法清理过期热更新锁 (${lockPath}): ${rmErr?.message ?? rmErr}`);
       }
     }
-    const payload = {
-      pid: process.pid,
-      startedAt: Date.now(),
-      version: String(meta?.version || ''),
-      commitSha: String(meta?.commitSha || ''),
-    };
-    fs.writeFileSync(lockPath, `${JSON.stringify(payload)}\n`, 'utf8');
-    return lockPath;
-  } catch (e) {
-    if (/正在执行热更新/.test(String(e?.message || ''))) throw e;
-    return '';
   }
+  throw new Error(`检测到并发热更新锁竞争 (${lockPath})，请稍后再试。`);
 }
 
 export function releaseSelfUpdateLock(dstDir) {
@@ -125,7 +153,7 @@ export function normalizeUpdaterConfig(raw = {}) {
   const rawBranch = String(obj.branch ?? '').trim();
   const rawBetaBranch = String(obj.betaBranch ?? '').trim();
   const cleanRepo = String(obj.repo ?? '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
-  const repo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleanRepo) ? cleanRepo : '';
+  const repo = isValidGithubRepoSlug(cleanRepo) ? cleanRepo : '';
 
   let channel = 'stable';
   let branch = isSafeGitBranchName(rawBranch) ? rawBranch : DEFAULT_BRANCH;
@@ -271,7 +299,7 @@ export { MANIFEST_ITEMS_TO_SYNC, MINIMAL_CORE_VERIFY_FILES };
 /** 从 package.json 或显式配置解析 owner/repo */
 export function resolveRepoSlug(codeRoot = CODE_ROOT, explicitRepo = '') {
   const cleanExplicit = String(explicitRepo || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
-  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleanExplicit)) return cleanExplicit;
+  if (isValidGithubRepoSlug(cleanExplicit)) return cleanExplicit;
 
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(codeRoot, 'package.json'), 'utf8'));
@@ -703,7 +731,13 @@ export function sameDependencies(oldPkgPath, newPkgPath) {
   try {
     const a = JSON.parse(fs.readFileSync(oldPkgPath, 'utf8'))?.dependencies || {};
     const b = JSON.parse(fs.readFileSync(newPkgPath, 'utf8'))?.dependencies || {};
-    return JSON.stringify(a) === JSON.stringify(b);
+    const keysA = Object.keys(a).sort();
+    const keysB = Object.keys(b).sort();
+    if (keysA.length !== keysB.length) return false;
+    for (let i = 0; i < keysA.length; i += 1) {
+      if (keysA[i] !== keysB[i] || String(a[keysA[i]]) !== String(b[keysB[i]])) return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -794,8 +828,10 @@ export function extractTarGzBufferSync(gzBuf, destDir, { stripComponents = 1 } =
     }
 
     const dataStart = offset;
-    const dataEnd = Math.min(tarBuf.length, dataStart + size);
-    const body = tarBuf.subarray(dataStart, dataEnd);
+    if (dataStart + size > tarBuf.length) {
+      throw new Error(`更新包归档不完整或已被截断 (offset=${dataStart}, size=${size}, total=${tarBuf.length})`);
+    }
+    const body = tarBuf.subarray(dataStart, dataStart + size);
     const paddedBytes = Math.ceil(size / 512) * 512;
     offset += paddedBytes;
 
@@ -1403,7 +1439,7 @@ async function tryIncrementalPatchToStaging({
     }
 
     fs.mkdirSync(incStagingDir, { recursive: true });
-    const copyFilter = (p) => !p.includes('node_modules') && !p.endsWith('.tmp') && !p.endsWith('.bak');
+    const copyFilter = createRelativeSyncFilter(baseDir);
     for (const rel of ITEMS_TO_SYNC) {
       const srcItem = path.join(baseDir, rel);
       if (!fs.existsSync(srcItem)) continue;
@@ -1756,13 +1792,23 @@ export async function performOnlineUpdate({
   }
 
   emit('prepare', 8, '校验磁盘空间与本地版本…');
-  assertSufficientDiskSpace(path.dirname(dstDir), 150);
+  const dstParentDir = path.dirname(dstDir);
+  assertSufficientDiskSpace(dstParentDir, 150);
+  if (path.parse(os.tmpdir()).root.toLowerCase() !== path.parse(dstParentDir).root.toLowerCase()) {
+    assertSufficientDiskSpace(os.tmpdir(), 150);
+  }
 
   const localBefore = getLocalVersionInfo(dstDir, { force: true });
   const slug = resolveRepoSlug(codeRoot, repo || localBefore.repo);
   let remoteInfo = null;
 
-  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimipara-online-update-'));
+  let tmpBase = '';
+  try {
+    fs.mkdirSync(dstParentDir, { recursive: true });
+    tmpBase = fs.mkdtempSync(path.join(dstParentDir, '.hakimipara-online-update-'));
+  } catch {
+    tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimipara-online-update-'));
+  }
   let stagingDir = path.join(tmpBase, 'staging-mock');
   let keepRollbackMaterial = false;
   let selfUpdateLockPath = '';
@@ -1862,7 +1908,8 @@ export async function performOnlineUpdate({
       createdDirs: [],
       skippedProtected: [],
     };
-    const syncFilter = (p) => !p.includes('node_modules') && !p.endsWith('.tmp') && !p.endsWith('.bak');
+    const syncFilter = createRelativeSyncFilter(stagingDir);
+    const dstCleanFilter = createRelativeSyncFilter(dstDir);
 
     const dstMods = path.join(dstDir, 'node_modules');
     const backupMods = path.join(dstDir, `.node_modules.rollback-${process.pid}-${Date.now()}`);
@@ -1917,7 +1964,7 @@ export async function performOnlineUpdate({
           recordProtectedSkip(tracker, rmRel, { path: dstItem, reason: 'symlink_or_junction' }, 'sync');
           continue;
         }
-        if (st.isFile() && syncFilter(dstItem)) {
+        if (st.isFile() && dstCleanFilter(dstItem)) {
           const bakPath = path.join(rollbackDir, rmRel);
           fs.mkdirSync(path.dirname(bakPath), { recursive: true });
           fs.copyFileSync(dstItem, bakPath);
