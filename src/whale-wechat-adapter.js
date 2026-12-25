@@ -508,10 +508,11 @@ export function createWhaleWeChatAdapter({
       body.sender_id ?? body.senderId ?? body.user_id ?? (isGroup ? 'wx_member' : rawChatId),
     ).trim() || (isGroup ? 'wx_member' : rawChatId);
 
-    const senderName = sanitizeDisplayName(
-      body.senderName ?? body.nickname ?? rawSenderId,
-      48,
-    ) || '微信用户';
+    const rawInboundSenderName = sanitizeDisplayName(body.senderName ?? body.nickname ?? '', 48);
+    const hasReadableInboundName = Boolean(rawInboundSenderName)
+      && !/^wxid_[a-z0-9_-]{3,}$/i.test(rawInboundSenderName)
+      && !(rawInboundSenderName.toLowerCase() === rawSenderId.toLowerCase() && /^(?:wxid_|gh_|wx_member)/i.test(rawSenderId));
+    let senderName = hasReadableInboundName ? rawInboundSenderName : (sanitizeDisplayName(rawSenderId, 48) || '微信用户');
     const chatTitle = isGroup
       ? (sanitizeDisplayName(body.chat_title ?? body.chatTitle ?? rawChatId, 60) || rawChatId)
       : senderName;
@@ -552,11 +553,17 @@ export function createWhaleWeChatAdapter({
       : null;
     const senderUpsert = idStore.upsert({
       wxKey: isGroup ? rawSenderId : rawChatId,
-      displayName: senderName,
+      displayName: hasReadableInboundName ? rawInboundSenderName : '',
       accountId: runtimeState.account,
       isGroup: false,
       deferSave: true,
     });
+    if (!hasReadableInboundName) {
+      const cachedNick = sanitizeDisplayName(senderUpsert?.record?.remark || senderUpsert?.record?.name || '', 48);
+      if (cachedNick && !/^wxid_[a-z0-9_-]{3,}$/i.test(cachedNick)) {
+        senderName = cachedNick;
+      }
+    }
     if (groupUpsert?.dirty || senderUpsert.dirty) {
       scheduleContactsFlush();
     }
@@ -568,12 +575,12 @@ export function createWhaleWeChatAdapter({
     const sessionKey = isGroup ? `wechat:group:${groupNumId}` : `wechat:private:${senderNumId}`;
     const inboundQuotesMsgId = String(body.quote_msg_id ?? body.quoteMsgId ?? '').trim().slice(0, 180);
 
-    if (isGroup) {
+    if (isGroup && !/^wxid_[a-z0-9_-]{3,}$/i.test(senderName)) {
       noteObservedGroupMember(groupNumId, senderNumId, senderName, String(body.sender_card ?? body.senderCard ?? '').trim(), rawSenderId);
     }
     if (isRecallEvent) {
       const stRecall = typeof getSocialV2State === 'function' ? getSocialV2State(sessionKey) : null;
-      return handleWhaleInboundRecallNotice({ body, sessionKey, st: stRecall, senderName, saveSocialV2State });
+      return handleWhaleInboundRecallNotice({ body, sessionKey, st: stRecall, senderName, rawSenderId, saveSocialV2State });
     }
     const inboundForward = hasForwardInput
       ? ingestWhaleInboundForward({ body, sessionKey, whaleForwardStore, seenForwardIds, stateDir, isLoopback })

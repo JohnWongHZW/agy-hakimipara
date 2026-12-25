@@ -489,7 +489,10 @@ function getFilteredMemProfiles() {
   const q = memUiState.search.trim().toLowerCase();
   const filtered = baseList.filter((p) => {
     if (memUiState.groupId && String(p.groupId) !== memUiState.groupId) return false;
-    if (memUiState.filter === 'friends' && !(p.isFriend || p.groupId === 'private')) return false;
+    if (memUiState.filter === 'friends' && !((p.isFriend && p.platform !== 'wechat') || p.groupId === 'private')) return false;
+    if (memUiState.filter === 'wechat_friends' && !(p.groupId === 'wechat:private' || (p.platform === 'wechat' && p.isFriend))) return false;
+    if (memUiState.filter === 'qq_groups' && !(p.groupId && p.groupId !== 'private' && !String(p.groupId).startsWith('wechat:'))) return false;
+    if (memUiState.filter === 'wechat_groups' && !(String(p.groupId || '').startsWith('wechat:') && p.groupId !== 'wechat:private')) return false;
     if (memUiState.filter === 'summary' && !String(p.summary || '').trim()) return false;
     if (memUiState.filter === 'dm' && !p.hasDm) return false;
     if (memUiState.filter === 'tags' && !(Array.isArray(p.tags) && p.tags.length > 0)) return false;
@@ -1860,10 +1863,17 @@ function syncMemGroupDropdowns(r) {
     if (p?.groupId) groupSet.add(String(p.groupId));
   }
   const groups = [...groupSet];
-  const labelForGroup = (g) => {
-    if (g === 'private') return '私聊好友';
-    return groupNames[g] ? `${groupNames[g]} (${g})` : `群 ${g}`;
+  const formatScopeOpt = (g, names) => {
+    const s = String(g || '').trim();
+    if (s === 'private') return 'QQ 私聊';
+    if (s === 'wechat:private') return '微信私聊';
+    if (s.startsWith('wechat:')) {
+      const bare = s.replace(/^wechat:(?:group:)?/i, '');
+      return names[s] ? `[微信群] ${names[s]} (${bare})` : `[微信群] ${bare}`;
+    }
+    return names[s] ? `[QQ群] ${names[s]} (${s})` : `[QQ群] ${s}`;
   };
+  const labelForGroup = (g) => formatScopeOpt(g, groupNames);
 
   const gSel = document.getElementById('memGroupFilter');
   const groupSig = groups.map((g) => `${g}:${labelForGroup(g)}`).join('|');
@@ -2107,7 +2117,8 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
       const gNames = r.groupNames || {};
       const groups = [...new Set(['private', ...(Array.isArray(r.groups) ? r.groups.map(String) : [])])];
       gSel.innerHTML = '<option value="">全部范围</option>' + groups.map((g) => {
-        const lbl = g === 'private' ? '私聊好友' : (gNames[g] ? `${gNames[g]} (${g})` : `群 ${g}`);
+        const s = String(g || '').trim();
+        const lbl = s === 'private' ? 'QQ 私聊' : (s === 'wechat:private' ? '微信私聊' : (s.startsWith('wechat:') ? (gNames[s] ? `[微信群] ${gNames[s]} (${s.replace(/^wechat:(?:group:)?/i, '')})` : `[微信群] ${s.replace(/^wechat:(?:group:)?/i, '')}`) : (gNames[s] ? `[QQ群] ${gNames[s]} (${s})` : `[QQ群] ${s}`)));
         return `<option value="${esc(g)}">${esc(lbl)}</option>`;
       }).join('');
       gSel.value = groups.includes(memUiState.affGroupId) ? memUiState.affGroupId : '';

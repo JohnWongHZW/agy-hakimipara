@@ -309,3 +309,40 @@ test('Issue #280: QQ 空间支持楼中楼回复参数、追踪近期互动说�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Issue #284: 微信群撤回通知未携带昵称时回退使用原消息发言人，不暴露原始 wxid', async () => {
+  const { handleWhaleInboundRecallNotice, isRawWxidLike } = await import('../src/whale/parity-helpers.js');
+  assert.equal(isRawWxidLike('wxid_abc123456'), true);
+  assert.equal(isRawWxidLike('阿明', 'wxid_abc123456'), false);
+
+  const st = {
+    unread: [],
+    recentMessages: [
+      { seq: 1, messageId: '8435593142224009275', sender: '阿明', text: '发错了', plain: '发错了' },
+    ],
+    lastUnreadSeq: 1,
+  };
+  handleWhaleInboundRecallNotice({
+    body: { event_type: 'recall', recalled_msg_id: '8435593142224009275' },
+    sessionKey: 'wechat:group:700001',
+    st,
+    senderName: 'wxid_abc123456',
+    rawSenderId: 'wxid_abc123456',
+  });
+  const notice = st.recentMessages.at(-1);
+  assert.equal(notice.kind, 'recall_notice');
+  assert.match(notice.text, /阿明 撤回了一条消息/);
+  assert.doesNotMatch(notice.text, /wxid_abc123456/);
+});
+
+test('Issue #285: 记忆与好感度范围筛选器正确区分 QQ 私聊 / 微信私聊 / QQ 群 / 微信群，不再出现「群 wechat:private」', () => {
+  const memJs = fs.readFileSync(path.join(process.cwd(), 'public/views/memory.js'), 'utf8');
+  const memHtml = fs.readFileSync(path.join(process.cwd(), 'public/partials/06-cat-memory.html'), 'utf8');
+  assert.ok(memJs.includes("if (s === 'wechat:private') return '微信私聊'"));
+  assert.ok(memJs.includes("s === 'wechat:private' ? '微信私聊'"));
+  assert.ok(memJs.includes("memUiState.filter === 'wechat_friends'"));
+  assert.ok(memJs.includes("memUiState.filter === 'wechat_groups'"));
+  assert.ok(memHtml.includes('data-mem-filter="wechat_friends"'));
+  assert.ok(memHtml.includes('data-mem-filter="qq_groups"'));
+  assert.ok(memHtml.includes('data-mem-filter="wechat_groups"'));
+});

@@ -336,11 +336,21 @@ export function ingestWhaleInboundForward({
   };
 }
 
+export function isRawWxidLike(name, rawSenderId = '') {
+  const s = String(name ?? '').trim();
+  if (!s) return true;
+  if (/^wxid_[a-z0-9_-]{3,}$/i.test(s)) return true;
+  const raw = String(rawSenderId ?? '').trim();
+  if (raw && s.toLowerCase() === raw.toLowerCase() && /^(?:wxid_|gh_|wx_member)/i.test(raw)) return true;
+  return false;
+}
+
 export function handleWhaleInboundRecallNotice({
   body = {},
   sessionKey = '',
   st = null,
   senderName = '微信用户',
+  rawSenderId = '',
   saveSocialV2State = () => {},
 } = {}) {
   const evType = String(body?.event_type ?? body?.eventType ?? '').trim().toLowerCase();
@@ -350,6 +360,7 @@ export function handleWhaleInboundRecallNotice({
     body?.recalled_msg_id ?? body?.recalledMsgId ?? body?.target_msg_id ?? body?.msg_id ?? body?.msgId ?? '',
   ).trim();
   let matched = false;
+  let originalSenderName = '';
   if (st) {
     for (const list of [st.unread, st.recentMessages]) {
       if (!Array.isArray(list)) continue;
@@ -357,6 +368,9 @@ export function handleWhaleInboundRecallNotice({
         if (!m) continue;
         if (targetId && String(m.messageId || '') === targetId) {
           m.recalled = true;
+          if (!originalSenderName && m.sender && m.sender !== '系统' && !isRawWxidLike(m.sender, rawSenderId)) {
+            originalSenderName = String(m.sender).trim();
+          }
           if (m.text && !String(m.text).startsWith('[已撤回]')) {
             m.text = `[已撤回] ${m.text}`.slice(0, 200);
             m.plain = m.text;
@@ -368,7 +382,11 @@ export function handleWhaleInboundRecallNotice({
     if (!Array.isArray(st.recentMessages)) st.recentMessages = [];
     const seq = (Number(st.lastUnreadSeq) || 0) + 1;
     st.lastUnreadSeq = seq;
-    const noticeText = `[撤回通知] ${senderName} 撤回了一条消息${targetId ? ` (id=${targetId})` : ''}`;
+    const effectiveSender = (!isRawWxidLike(senderName, rawSenderId) ? String(senderName).trim() : '')
+      || originalSenderName
+      || String(senderName || '').trim()
+      || '微信用户';
+    const noticeText = `[撤回通知] ${effectiveSender} 撤回了一条消息${targetId ? ` (id=${targetId})` : ''}`;
     st.recentMessages.push({
       seq,
       sender: '系统',
