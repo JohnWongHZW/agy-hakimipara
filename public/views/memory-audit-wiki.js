@@ -1399,14 +1399,60 @@ function renderMemIdentityLinksPanel(data = memIdentityLinksCache) {
   });
 }
 
+function renderMemIdentityContactDatalists(availableContacts) {
+  const qqDl = document.getElementById('memIdLinkQqDatalist');
+  const wxDl = document.getElementById('memIdLinkWxDatalist');
+  const qqList = Array.isArray(availableContacts?.qq) ? availableContacts.qq : [];
+  const wxList = Array.isArray(availableContacts?.wechat) ? availableContacts.wechat : [];
+  if (qqDl) {
+    qqDl.innerHTML = qqList
+      .map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.id)})</option>`)
+      .join('');
+  }
+  if (wxDl) {
+    wxDl.innerHTML = wxList
+      .map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.id)})</option>`)
+      .join('');
+  }
+}
+
 async function loadMemIdentityLinksPanel() {
-  if (!document.getElementById('memIdLinkList')) return;
+  const listEl = document.getElementById('memIdLinkList');
+  if (!listEl) return;
+  const bannerEl = document.getElementById('memIdLinksOwnerBanner');
   try {
     const r = await api('/api/memory-v2/identity-links');
-    if (!r?.ok) return;
+    if (!r?.ok) {
+      if (bannerEl) bannerEl.textContent = `读取跨平台绑定关系失败：${r?.error || '请稍后重试'}`;
+      return;
+    }
     memIdentityLinksCache = r;
     renderMemIdentityLinksPanel(r);
-  } catch {}
+    renderMemIdentityContactDatalists(r.availableContacts);
+  } catch (err) {
+    if (bannerEl) bannerEl.textContent = `读取跨平台绑定关系失败：${err?.message ?? err}`;
+  }
+}
+
+document.getElementById('memIdentityLinksDetails')?.addEventListener('toggle', (ev) => {
+  if (ev.currentTarget?.open) void loadMemIdentityLinksPanel();
+});
+if (document.getElementById('memIdentityLinksDetails')?.open) {
+  void loadMemIdentityLinksPanel();
+}
+
+for (const [inpId, plat] of [['memIdLinkQqInput', 'qq'], ['memIdLinkWxInput', 'wechat']]) {
+  document.getElementById(inpId)?.addEventListener('change', (ev) => {
+    const lblEl = document.getElementById('memIdLinkLabelInput');
+    if (!lblEl || lblEl.value.trim()) return;
+    const val = String(ev.target?.value || '').trim();
+    if (!val) return;
+    const list = memIdentityLinksCache?.availableContacts?.[plat] || [];
+    const hit = list.find((c) => String(c.id) === val);
+    if (hit && (hit.remark || hit.nick)) {
+      lblEl.value = hit.remark || hit.nick;
+    }
+  });
 }
 
 document.getElementById('memIdLinkAddBtn')?.addEventListener('click', async () => {

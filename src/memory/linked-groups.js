@@ -238,10 +238,26 @@ export function inspectLinkedGroupDiagnostics({
   identityLinks = [],
   friends = [],
   resolveWechatUid = null,
+  excludeQqIds = [],
+  excludeWechatIds = [],
 } = {}) {
   const unresolved = [];
   const boundQq = new Set();
   const boundWx = new Set();
+
+  for (const rawQq of (Array.isArray(excludeQqIds) ? excludeQqIds : [])) {
+    const q = String(rawQq || '').trim();
+    if (q) boundQq.add(q);
+  }
+  for (const rawWx of (Array.isArray(excludeWechatIds) ? excludeWechatIds : [])) {
+    const w = String(rawWx || '').trim();
+    if (!w) continue;
+    boundWx.add(w.toLowerCase());
+    if (!/^\d+$/.test(w) && typeof resolveWechatUid === 'function') {
+      const resolved = String(resolveWechatUid(w) || '').trim();
+      if (resolved) boundWx.add(resolved.toLowerCase());
+    }
+  }
 
   for (const link of (Array.isArray(identityLinks) ? identityLinks : [])) {
     if (!link) continue;

@@ -21,6 +21,7 @@ import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
 import { createSharedMemoryStore } from '../src/shared-memory.js';
 import { createSharedMemoryAndGenericRoutes } from '../src/routes/shared-memory.js';
 import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
+import { inspectLinkedGroupDiagnostics } from '../src/memory/linked-groups.js';
 import { createConfigAndTokenGuard } from '../src/bridge/config-and-token-guard.js';
 import { createOwnerProactiveScheduler } from '../src/bridge/owner-proactive-scheduler.js';
 import { createWakePromptAndScheduler } from '../src/bridge/wake-prompt-and-scheduler.js';
@@ -751,6 +752,69 @@ async function run() {
     assert.equal(fastStandalonePoke?.tagName, 'cat-poke');
     assert.equal(fastStandalonePoke?.pokeTarget, '阿杰');
     assert.equal(fastStandalonePoke?.throughSeq, 14);
+
+    // 7. 同名好友候选自动过滤机器人自身与主人，且前端同人绑定折叠栏支持展开自动加载与快捷搜索补全
+    const diagFiltered = inspectLinkedGroupDiagnostics({
+      linkedGroups: [],
+      identityLinks: [],
+      excludeQqIds: ['900000001', '100001'],
+      excludeWechatIds: ['wx_bot_self', '800000001'],
+      friends: [
+        { platform: 'qq', id: '900000001', nickname: '小猫机器人' },
+        { platform: 'wechat', id: '800000099', wxid: 'wx_bot_self', nickname: '[微信] 小猫机器人' },
+        { platform: 'qq', id: '100001', nickname: '主人本人' },
+        { platform: 'wechat', id: '800000001', nickname: '[微信] 主人本人' },
+        { platform: 'qq', id: '55667788', nickname: '普通好友阿明' },
+        { platform: 'wechat', id: '800000088', nickname: '[微信] 普通好友阿明' },
+      ],
+    });
+    assert.equal(diagFiltered.candidateMatches.length, 1, '同名好友候选应自动排除机器人自身与主人账号');
+    assert.equal(diagFiltered.candidateMatches[0].qqUserId, '55667788');
+    assert.equal(diagFiltered.candidateMatches[0].wxUserId, '800000088');
+
+    const memRoutesWithContacts = createMemoryV2Routes({
+      getCfg: () => cfg,
+      ROOT: tmpDir,
+      readConfigObject: (p) => JSON.parse(fs.readFileSync(p, 'utf8')),
+      atomicWriteJson: (p, obj) => fs.writeFileSync(p, JSON.stringify(obj, null, 2)),
+      sqliteMemory,
+      bot: { selfInfo: { user_id: '900000001', nickname: '小猫机器人' } },
+      wechatBot: { selfInfo: { user_id: '800000099', wxid: 'wx_bot_self' } },
+      resolveOwnerWechatUid: () => '800000001',
+      getResolvedIdentityLinks: () => [],
+      getMemContactsCached: async () => ({
+        friends: [
+          { platform: 'qq', user_id: '900000001', nickname: '小猫机器人' },
+          { platform: 'qq', user_id: cfg.ownerQQ, nickname: '主人本人' },
+          { platform: 'qq', user_id: '55667788', nickname: '普通好友阿明', remark: '阿明' },
+          { platform: 'wechat', user_id: '800000099', wxid: 'wx_bot_self', nickname: '[微信] 小猫机器人' },
+          { platform: 'wechat', user_id: '800000001', nickname: '[微信] 主人本人' },
+          { platform: 'wechat', user_id: '800000088', nickname: '[微信] 普通好友阿明' },
+        ],
+        groups: [],
+      }),
+    });
+    const idLinksContactsRes = await callJsonRoute(memRoutesWithContacts, {
+      method: 'GET',
+      urlPath: '/api/memory-v2/identity-links',
+    });
+    assert.equal(idLinksContactsRes.statusCode, 200);
+    assert.deepEqual(
+      (idLinksContactsRes.body?.availableContacts?.qq || []).map((x) => x.id),
+      ['55667788'],
+      '/api/memory-v2/identity-links 返回的可选 QQ 好友应过滤机器人自身与主人',
+    );
+    assert.deepEqual(
+      (idLinksContactsRes.body?.availableContacts?.wechat || []).map((x) => x.id),
+      ['800000088'],
+      '/api/memory-v2/identity-links 返回的可选微信好友应过滤机器人自身与主人',
+    );
+
+    const catMemHtml = fs.readFileSync(path.join(ROOT, 'public/partials/06-cat-memory.html'), 'utf8');
+    const memWikiJs = fs.readFileSync(path.join(ROOT, 'public/views/memory-audit-wiki.js'), 'utf8');
+    assert.ok(catMemHtml.includes('id="memIdLinkQqDatalist"'), '同人绑定面板应提供 QQ 好友搜索 datalist');
+    assert.ok(catMemHtml.includes('id="memIdLinkWxDatalist"'), '同人绑定面板应提供微信好友搜索 datalist');
+    assert.ok(memWikiJs.includes("getElementById('memIdentityLinksDetails')?.addEventListener('toggle'"), '同人绑定折叠栏展开时应主动加载绑定关系');
 
     sqliteMemory.close();
     console.log('PASS: Dual-platform owner identity + cross-platform identity/memory/affection/starmap binding + preferred proactive platform + qq_send_poke 4-bug fix');
