@@ -350,3 +350,67 @@ test('Issue #285: 记忆与好感度范围筛选器正确区分 QQ 私聊 / 微�
   const whaleSrc = fs.readFileSync(path.join(process.cwd(), 'src/whale-wechat-adapter.js'), 'utf8');
   assert.ok(whaleSrc.includes('isGroup\n        ? (senderUpsert?.record?.name'), '微信群聊缺少昵称时严禁回退读取私人通讯录备注 remark');
 });
+
+test('Issue #287: 自定义非猫猫角色卡在 Sleep/预洗白/高好感/尾锚 Frontmatter/手账与本地兜底日程中无硬编码猫猫污染', async () => {
+  const { extractPersonaCoreAnchor } = await import('../src/turn-micro-tactics.js');
+  const { AFFECTION_STAGES } = await import('../src/affection-system.js');
+  const { createSemanticAuxClient } = await import('../src/semantic-backend.js');
+
+  // 1) Frontmatter anchor 优先抽取且跳过 YAML 头部元数据
+  const fmRole = '---\nname: 凌霜\nanchor: "冷面毒舌剑修，说话简短克制"\n---\n# 简介\n白发红瞳的剑修少女。';
+  assert.equal(extractPersonaCoreAnchor(fmRole, '凌霜'), '冷面毒舌剑修，说话简短克制');
+  const fmNoAnchor = '---\nname: 凌霜\n---\n白发红瞳的剑修少女，惜字如金。';
+  assert.equal(extractPersonaCoreAnchor(fmNoAnchor, '凌霜'), '白发红瞳的剑修少女，惜字如金');
+
+  // 2) 高好感 promptHint 不再包含与冷酷人设冲突的硬编码“撒娇/黏人/心软”指令
+  for (const stg of AFFECTION_STAGES) {
+    assert.doesNotMatch(stg.promptHint, /适度撒娇|黏人惦记|很快心软/);
+  }
+
+  // 3) Sleep 记忆整理与成员画像透传自定义 roleName，不再出现「哈基米(机器人)」/「我(Bot)」
+  const seenPrompts = [];
+  const aux = createSemanticAuxClient({
+    getConfig: () => ({ enabled: true, chatProvider: 'antigravity', sleepLlmEnabled: true }),
+    antigravityChatFn: async ({ prompt }) => {
+      seenPrompts.push(String(prompt || ''));
+      return '{"summary":"ok","facts":[],"relation":"熟人","aliases":[],"tags":[],"jokes":[],"relations":[]}';
+    },
+  });
+  await aux.consolidateEventsWithLlm({
+    scope: 'qq:group:1',
+    roleName: '凌霜',
+    events: [{ isSelf: true, text: '剑法要勤练' }, { isSelf: false, userId: '10086', nickname: '阿明', text: '收到' }],
+  });
+  assert.match(seenPrompts[0], /\[凌霜\]/);
+  assert.doesNotMatch(seenPrompts[0], /我\(Bot\)/);
+
+  await aux.consolidateMemberProfileWithLlm({
+    groupId: '1',
+    userId: '10086',
+    nickname: '阿明',
+    roleName: '凌霜',
+    dialogueEvents: [{ isSelf: true, text: '别偷懒' }, { isSelf: false, userId: '10086', nickname: '阿明', text: '好嘞' }],
+  });
+  assert.match(seenPrompts[1], /凌霜/);
+  assert.doesNotMatch(seenPrompts[1], /哈基米/);
+  assert.doesNotMatch(seenPrompts[1], /哈基米\(机器人\)/);
+
+  // 4) 自定义 fixedBackground 下本地兜底日程不再使用猫猫“赖床/冰美式/夜猫子冲浪”模板
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-287-sched-'));
+  try {
+    const store = createAgyDailySchedule({ rootDir: dir, stateDir: dir, getRoleName: () => '凌霜', log() {} });
+    store.updateConfig({ enabled: true, fixedBackground: '清修山门练剑与研读典籍' });
+    const day = await store.generateDay({ dateStr: '2026-12-27', force: true });
+    const allText = day.slots.map((s) => `${s.activity} ${s.props}`).join(' ');
+    assert.doesNotMatch(allText, /赖会儿床|冰美式|夜猫子冲浪/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 5) 手账与预洗白去硬编码猫猫/管理员
+  const diarySrc = fs.readFileSync(path.join(process.cwd(), 'src/memory/role-bond-diary.js'), 'utf8');
+  assert.equal(diarySrc.includes('存入猫的记忆'), false);
+  const auxWireSrc = fs.readFileSync(path.join(process.cwd(), 'src/bridge/aux-runtime-wiring.js'), 'utf8');
+  assert.ok(auxWireSrc.includes('cfg?.ownerTitle'));
+  assert.equal(auxWireSrc.includes('与猫猫刚才的态度'), false);
+});

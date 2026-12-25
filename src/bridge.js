@@ -690,6 +690,7 @@ async function main() {
     getIsAgyBackend: () => isAgyBackend,
     runtimeDb, slowWorkerPool, proxyAwareFetch,
     compressPrivateSessionSummaryV2: (...a) => compressPrivateSessionSummaryV2(...a),
+    resolveSessionRole, getSelfDisplayName: () => selfDisplayName,
     sanitizeUntrustedText, truncateText, log,
   });
 

@@ -362,9 +362,20 @@ export function createCompanionAndSlowRuntime({
     if (!sc.enabled || !semanticAux) {
       return sqliteMemory.runSleepConsolidation();
     }
+    const resolveActiveRoleName = (scopeKey = '') => {
+      try {
+        const rn = typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '';
+        if (rn && String(rn).trim()) return String(rn).trim();
+      } catch {}
+      try {
+        const dn = typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '';
+        if (dn && String(dn).trim()) return String(dn).trim();
+      } catch {}
+      return '当前角色';
+    };
     return sqliteMemory.runSleepConsolidationAsync({
       llmConsolidate: sc.sleepLlmEnabled
-        ? ({ scope, events }) => semanticAux.consolidateEventsWithLlm({ scope, events })
+        ? ({ scope, events }) => semanticAux.consolidateEventsWithLlm({ scope, events, roleName: resolveActiveRoleName(scope) })
         : null,
       embedFn: sc.embeddingEnabled
         ? (txt) => semanticAux.embedText(txt)
@@ -394,21 +405,23 @@ export function createCompanionAndSlowRuntime({
             out = sqliteMemory.rebuildWikiPages?.() ?? null;
           } else if (task.taskType === 'dlq_replay') {
             const sc = cfg.semanticAux || {};
+            const activeRoleFor = (scopeKey = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '当前角色').trim();
             out = await sqliteMemory.replayAllPendingDlq({
               llmConsolidate: sc.enabled && typeof semanticAux?.consolidateEventsWithLlm === 'function'
-                ? (args) => semanticAux.consolidateEventsWithLlm(args)
+                ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRoleFor(args?.scope) })
                 : null,
               llmMemberConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-                ? (args) => semanticAux.consolidateMemberProfileWithLlm(args)
+                ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId) })
                 : null,
             });
           } else if (task.taskType === 'member_consolidate') {
             const sc = cfg.semanticAux || {};
+            const activeRoleFor = (scopeKey = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '当前角色').trim();
             out = await sqliteMemory.consolidateMemberAsync({
               groupId: String(task.payload?.groupId || '').trim(),
               userId: String(task.payload?.userId || '').trim(),
               llmConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-                ? (args) => semanticAux.consolidateMemberProfileWithLlm(args)
+                ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId || task.payload?.groupId) })
                 : null,
               offThreadSanitizeFn: (evs) => slowWorkerPool.sanitizeEventsOffThread(evs),
             });
@@ -493,12 +506,13 @@ export function createCompanionAndSlowRuntime({
     replayDlqFn: () => {
       const sc = getCfg().semanticAux || {};
       const semanticAux = getSemanticAux();
+      const activeRoleFor = (scopeKey = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '当前角色').trim();
       return sqliteMemory.replayAllPendingDlq({
         llmConsolidate: sc.enabled && typeof semanticAux?.consolidateEventsWithLlm === 'function'
-          ? (args) => semanticAux.consolidateEventsWithLlm(args)
+          ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRoleFor(args?.scope) })
           : null,
         llmMemberConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-          ? (args) => semanticAux.consolidateMemberProfileWithLlm(args)
+          ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId) })
           : null,
       });
     },

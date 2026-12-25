@@ -199,16 +199,29 @@ function alignStudioAssetName(rawName, studioList) {
   return clean;
 }
 
-function buildFallbackDaySlots({ dayType, roleName, dateInfo, studioBuckets, specialRequest }) {
+function buildFallbackDaySlots({ dayType, roleName, dateInfo, studioBuckets, specialRequest, fixedBackground = '' }) {
   const pickOne = (arr, idx, fallback = '') => (Array.isArray(arr) && arr.length > 0 ? arr[idx % arr.length].name : fallback);
-  const outfitDay = pickOne(studioBuckets.outfit, dateInfo.dow, '日常休闲穿搭');
-  const outfitHome = pickOne(studioBuckets.outfit, dateInfo.dow + 1, '宽松居家服');
-  const sceneHome = pickOne(studioBuckets.scene, 0, '自己房间书桌前');
-  const sceneOut = pickOne(studioBuckets.scene, dateInfo.dow, dateInfo.isWeekend ? '附近商圈与甜品店' : '街边咖啡馆');
-  const propMain = pickOne(studioBuckets.prop, dateInfo.dow, '手机、冰美式');
+  const hasCustomBg = Boolean(String(fixedBackground || '').trim());
+  const outfitDay = pickOne(studioBuckets.outfit, dateInfo.dow, hasCustomBg ? '日常着装' : '日常休闲穿搭');
+  const outfitHome = pickOne(studioBuckets.outfit, dateInfo.dow + 1, hasCustomBg ? '居家便装' : '宽松居家服');
+  const sceneHome = pickOne(studioBuckets.scene, 0, hasCustomBg ? '日常起居空间' : '自己房间书桌前');
+  const sceneOut = pickOne(studioBuckets.scene, dateInfo.dow, hasCustomBg ? '外出日常场所' : (dateInfo.isWeekend ? '附近商圈与甜品店' : '街边咖啡馆'));
+  const propMain = pickOne(studioBuckets.prop, dateInfo.dow, hasCustomBg ? '随身物品' : '手机、冰美式');
   const friendName = pickOne(studioBuckets.otherChars, dateInfo.dow, '');
   const isOuting = dayType.id === 'outing' || (!dateInfo.isWeekend && dayType.id === 'workday');
   const reqHint = cleanText(specialRequest, 80);
+
+  if (hasCustomBg) {
+    return [
+      { start: '00:00', end: '08:00', activity: '夜间休息与睡眠', scene: sceneHome, outfit: outfitHome, outfitNote: '', props: '', withWhom: '', mood: '安静休息' },
+      { start: '08:00', end: '10:00', activity: '起床洗漱、用早餐并整理今日安排', scene: sceneHome, outfit: outfitHome, outfitNote: '', props: '', withWhom: '', mood: '清醒平静' },
+      { start: '10:00', end: '12:30', activity: `按既定生活背景处理上午事务（${dayType.name}）`, scene: sceneHome, outfit: outfitDay, outfitNote: '', props: propMain, withWhom: '', mood: dayType.id === 'busy' ? '专注忙碌' : '从容有序' },
+      { start: '12:30', end: '14:30', activity: '午间用餐与短暂休整', scene: sceneHome, outfit: outfitDay, outfitNote: '', props: '', withWhom: '', mood: '平稳舒缓' },
+      { start: '14:30', end: '18:30', activity: reqHint || (isOuting ? `外出处理安排或散心（${dayType.name}）` : `按习惯推进下午事务或个人兴趣（${dayType.name}）`), scene: isOuting ? sceneOut : sceneHome, outfit: outfitDay, outfitNote: '', props: propMain, withWhom: isOuting && friendName ? friendName : '', mood: '状态在线' },
+      { start: '18:30', end: '21:30', activity: '晚间用餐、整理思绪与放松', scene: sceneHome, outfit: outfitHome, outfitNote: '', props: '', withWhom: '', mood: '轻松平和' },
+      { start: '21:30', end: '23:59', activity: `${roleName || '角色'}的晚间自由时间，处理收尾后准备休息`, scene: sceneHome, outfit: outfitHome, outfitNote: '', props: '', withWhom: '', mood: '安静收尾' },
+    ];
+  }
 
   return [
     {
@@ -606,7 +619,7 @@ export function createAgyDailySchedule({
     }
 
     const finalSlots = alignDaySlotsWithStudio(
-      llmSlots || buildFallbackDaySlots({ dayType, roleName, dateInfo, studioBuckets: buckets, specialRequest }),
+      llmSlots || buildFallbackDaySlots({ dayType, roleName, dateInfo, studioBuckets: buckets, specialRequest, fixedBackground: cfg.fixedBackground }),
       buckets,
     );
 

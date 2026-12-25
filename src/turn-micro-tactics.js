@@ -153,11 +153,27 @@ export function pullsAssistantPersona(query = '') {
 export function extractPersonaCoreAnchor(roleText = '', roleName = '') {
   const raw = String(roleText ?? '').trim();
   if (!raw) return roleName ? `我是${roleName}` : '';
-  const phi = PHI_RE.exec(raw);
+  // 1. 优先读取 YAML Frontmatter 中的 anchor 字段（#287）
+  let bodyText = raw;
+  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
+  if (fmMatch) {
+    const fmAnchor = /^\s*anchor\s*:\s*(.+?)\s*$/m.exec(fmMatch[1]);
+    if (fmAnchor && fmAnchor[1]) {
+      const cleanedFm = fmAnchor[1]
+        .replace(/^['"“”‘’]+|['"“”‘’]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 48)
+        .replace(/[，,。.！!；;\s]+$/, '');
+      if (cleanedFm) return cleanedFm;
+    }
+    bodyText = raw.slice(fmMatch[0].length);
+  }
+  const phi = PHI_RE.exec(bodyText);
   if (phi && phi[1]) {
     return phi[1].replace(/\s+/g, ' ').trim().slice(0, 48).replace(/[，,。.！!；;\s]+$/, '');
   }
-  for (const line of raw.split(/\r?\n/)) {
+  for (const line of bodyText.split(/\r?\n/)) {
     let s = line.trim();
     if (!s || /^(?:[#<【`]|---)/.test(s)) continue;
     s = s.replace(/^[-*•·>\d.、)\s]+/, '').trim();

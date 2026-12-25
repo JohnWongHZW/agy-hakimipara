@@ -82,6 +82,8 @@ export function createSemanticAndRolloverRuntime({
   slowWorkerPool,
   proxyAwareFetch,
   compressPrivateSessionSummaryV2,
+  resolveSessionRole,
+  getSelfDisplayName,
   sanitizeUntrustedText,
   truncateText,
   log,
@@ -192,14 +194,20 @@ export function createSemanticAndRolloverRuntime({
       const unreadSeqs = new Set((Array.isArray(stObj?.unread) ? stObj.unread : []).map((u) => u?.seq).filter(Boolean));
       const readHist = (Array.isArray(stObj?.recentMessages) ? stObj.recentMessages : []).filter((m) => m && !unreadSeqs.has(m.seq)).slice(-28);
       if (readHist.length < 4) return '';
+      const selfRoleName = String(
+        (typeof resolveSessionRole === 'function' ? resolveSessionRole(targetKey) : '')
+        || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '')
+        || '当前角色',
+      ).trim().slice(0, 24) || '当前角色';
+      const ownerTag = String(cfg?.ownerTitle || '').trim() || '管理员';
       const lines = readHist.map((m) => {
-        const who = m.isSelf ? '猫猫' : (m.isOwner ? '管理员' : sanitizeUntrustedText(m.sender || '群友'));
+        const who = m.isSelf ? selfRoleName : (m.isOwner ? ownerTag : sanitizeUntrustedText(m.sender || '群友'));
         const txt = truncateText(sanitizeUntrustedText(String(m.plain || m.text || '')), 140);
         return txt ? `${who}: ${txt}` : '';
       }).filter(Boolean);
       if (lines.length < 4) return '';
       const res = await semanticAux.chatJson({
-        systemPrompt: '你是群聊/私聊高密度接力摘要助手。请将下方对话浓缩为 220 字以内的中文接力摘要，输出 JSON：{"summary":"重点保留当前未完结话题、活跃发言人、双方约定与猫猫刚才的态度"}。严禁编造事实。',
+        systemPrompt: `你是群聊/私聊高密度接力摘要助手。请将下方对话浓缩为 220 字以内的中文接力摘要，输出 JSON：{"summary":"重点保留当前未完结话题、活跃发言人、双方约定与${selfRoleName}刚才的态度"}。严禁编造事实。`,
         userPrompt: `会话: ${targetKey}\n近期对话:\n${lines.join('\n')}`,
         timeoutMs: 3500,
       });
