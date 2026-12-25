@@ -65,19 +65,53 @@ function stripTrailingArgPlaceholders(raw) {
   return s;
 }
 
+function splitOutsideBrackets(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return [];
+  const parts = [];
+  let buf = '';
+  let depth = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '[' || ch === '<' || ch === '(' || ch === '（') {
+      depth += 1;
+      buf += ch;
+      continue;
+    }
+    if (ch === ']' || ch === '>' || ch === ')' || ch === '）') {
+      if (depth > 0) depth -= 1;
+      buf += ch;
+      continue;
+    }
+    if (depth === 0) {
+      if (ch === '|' || ch === '｜') {
+        parts.push(buf);
+        buf = '';
+        continue;
+      }
+      if (ch === '/' && i > 0 && /\s/.test(s[i - 1]) && i + 1 < s.length && /\s/.test(s[i + 1])) {
+        parts.push(buf);
+        buf = '';
+        continue;
+      }
+    }
+    buf += ch;
+  }
+  parts.push(buf);
+  return parts;
+}
+
 /**
  * 将扩展 menuCommands[].cmd 拆分为独立的命令触发词列表：
- * - 先剥离尾部参数占位（如 `菜单 [板块/功能/关键词]` -> `菜单`）；
- * - 再按 ` / `、`｜`、`|` 拆分组合触发词（如 `接战 / 拒绝 / 取消决斗` -> `['接战', '拒绝', '取消决斗']`）。
+ * - 先在括号占位块外部按 ` / `、`｜`、`|` 拆分组合触发词（保留 `[板块/功能/关键词]` 内部斜杠）；
+ * - 再对每个子触发词分别剥离尾部参数占位（如 `查询 [目标] / 状态 [目标]` -> `['查询', '状态']`）。
  */
 export function splitDeclaredMenuTriggers(rawCmd) {
-  const cleaned = stripTrailingArgPlaceholders(rawCmd);
-  if (!cleaned) return [];
-  const parts = cleaned.split(/\s+[\/|｜]\s+|\s*[|｜]\s*/);
+  const parts = splitOutsideBrackets(rawCmd);
   const seen = new Set();
   const out = [];
   for (const part of parts) {
-    const t = String(part || '').trim();
+    const t = stripTrailingArgPlaceholders(part);
     if (!t) continue;
     const key = t.toLowerCase();
     if (seen.has(key)) continue;
@@ -188,17 +222,47 @@ function sortGroupNames(names) {
   });
 }
 
+const QQ_ONLY_BUILTIN_IDS = new Set([
+  'builtin-fact-check',
+  'builtin-idiom-analyzer',
+  'builtin-video-extractor',
+]);
+
+const WHALE_CONSOLE_ADMIN_CMDS = new Set([
+  '/reset',
+  '/status',
+  '/role',
+  '/silent',
+]);
+
+function detectCatalogPlatform(platform, sessionKey) {
+  const p = String(platform || '').trim().toLowerCase();
+  if (p === 'wechat' || p === 'qq') return p;
+  if (String(sessionKey || '').trim().toLowerCase().startsWith('wechat:')) return 'wechat';
+  return 'qq';
+}
+
+function formatDisambigTrigger(rawTrigger) {
+  const s = String(rawTrigger || '').trim();
+  if (!s) return '';
+  if (s.startsWith('.')) return s;
+  return stripLeadingPrefix(s);
+}
+
 /**
- * 构建当前会话可见的统一命令目录（按分类分组，支持内置模块 allowGroups 过滤）。
+ * 构建当前会话可见的统一命令目录（按分类分组，支持平台能力过滤与内置模块 allowGroups 过滤）。
  */
-export function buildGlobalCommandCatalog({ cfg = null, extensionManager = null, kind = 'group', sessionKey = '', isOwner = false } = {}) {
+export function buildGlobalCommandCatalog({ cfg = null, extensionManager = null, kind = 'group', sessionKey = '', platform = '', isOwner = false } = {}) {
+  const resolvedPlatform = detectCatalogPlatform(platform, sessionKey);
   const modules = [];
 
-  // 1. 控制台管理命令（仅主人/管理员可见）
+  // 1. 控制台管理命令（仅主人/管理员可见；微信通道仅展示 Whale 实际支持的管理命令）
   const adminCmds = CONSOLE_ADMIN_COMMANDS
-    .filter((c) => (!c.ownerOnly || isOwner) && scopeMatches(c.scope, kind))
+    .filter((c) => (!c.ownerOnly || isOwner) && scopeMatches(c.scope, kind) && (resolvedPlatform !== 'wechat' || WHALE_CONSOLE_ADMIN_CMDS.has(c.cmd)))
     .map((c) => ({
       cmd: c.cmd,
+      triggers: [c.cmd, ...(c.aliases || [])],
+      primaryTrigger: c.cmd,
       recommended: c.cmd,
       triggerKeys: [stripLeadingPrefix(c.cmd).toLowerCase(), ...(c.aliases || []).map((a) => stripLeadingPrefix(a).toLowerCase())].filter(Boolean),
       aliases: [...(c.aliases || [])],
@@ -238,6 +302,7 @@ export function buildGlobalCommandCatalog({ cfg = null, extensionManager = null,
 
   for (const entry of catalogList) {
     if (!entry || !entry.id) continue;
+    if (entry.builtin && resolvedPlatform === 'wechat' && QQ_ONLY_BUILTIN_IDS.has(entry.id)) continue;
     if (entry.builtin && !isBuiltinAllowedInSession(entry.id, cfg, sessionKey, kind)) continue;
     const rawMenuCmds = Array.isArray(entry.menuCommands) && entry.menuCommands.length > 0
       ? entry.menuCommands
@@ -249,18 +314,20 @@ export function buildGlobalCommandCatalog({ cfg = null, extensionManager = null,
       if (c.ownerOnly === true && !isOwner) continue;
       if (!scopeMatches(c.scope, kind)) continue;
       const triggers = splitDeclaredMenuTriggers(cmdStr);
+      const effectiveTriggers = triggers.length > 0 ? triggers : [cmdStr];
       const rec = toRecommendedSlash(cmdStr, entry.id);
       const aliases = [];
-      const compatBase = triggers.length > 0 ? triggers.join(' / ') : cmdStr;
+      const compatBase = effectiveTriggers.join(' / ');
       if (rec && rec !== compatBase) aliases.push(compatBase);
       const triggerKeys = [...new Set([
-        ...triggers.map((t) => stripLeadingPrefix(t).toLowerCase()),
-        ...triggers.map((t) => stripLeadingPrefix(toSingleRecommendedSlash(t, entry.id)).toLowerCase()),
+        ...effectiveTriggers.map((t) => stripLeadingPrefix(t).toLowerCase()),
+        ...effectiveTriggers.map((t) => stripLeadingPrefix(toSingleRecommendedSlash(t, entry.id)).toLowerCase()),
         stripLeadingPrefix(cmdStr).toLowerCase(),
       ].filter(Boolean))];
       visibleCmds.push({
         cmd: cmdStr,
-        primaryTrigger: triggers[0] || cmdStr,
+        triggers: effectiveTriggers,
+        primaryTrigger: effectiveTriggers[0] || cmdStr,
         recommended: rec || cmdStr,
         triggerKeys,
         aliases,
@@ -286,7 +353,7 @@ export function buildGlobalCommandCatalog({ cfg = null, extensionManager = null,
     });
   }
 
-  // 检测重名命令以便在帮助中提示 /插件名 命令 消歧
+  // 检测重名命令以便在帮助中提示 /插件ID <冲突触发词> 消歧
   const cmdOwners = new Map();
   for (const mod of modules) {
     for (const c of mod.commands) {
@@ -299,7 +366,9 @@ export function buildGlobalCommandCatalog({ cfg = null, extensionManager = null,
   const duplicateKeys = new Set([...cmdOwners.entries()].filter(([, set]) => set.size > 1).map(([k]) => k));
   for (const mod of modules) {
     for (const c of mod.commands) {
-      c.hasConflict = c.triggerKeys.some((k) => duplicateKeys.has(k));
+      const conflicts = (c.triggers || []).filter((t) => duplicateKeys.has(stripLeadingPrefix(t).toLowerCase()));
+      c.conflictingTriggers = conflicts;
+      c.hasConflict = conflicts.length > 0 || c.triggerKeys.some((k) => duplicateKeys.has(k));
     }
   }
 
@@ -308,11 +377,14 @@ export function buildGlobalCommandCatalog({ cfg = null, extensionManager = null,
 
 function formatOverviewLine(mod, cmd) {
   const aliasHint = cmd.aliases.length ? `（兼容：${cmd.aliases.join(' / ')}）` : '';
-  const conflictTarget = stripLeadingPrefix(cmd.primaryTrigger || cmd.cmd);
+  const conflictTriggers = Array.isArray(cmd.conflictingTriggers) && cmd.conflictingTriggers.length > 0
+    ? cmd.conflictingTriggers
+    : [cmd.primaryTrigger || cmd.cmd];
+  const conflictTargets = [...new Set(conflictTriggers.map((t) => formatDisambigTrigger(t)).filter(Boolean))];
   const conflictHint = cmd.hasConflict
     ? (mod.builtin
       ? (cmd.cmd !== cmd.recommended ? ` [宿主内置可用 ${cmd.cmd}]` : ' [宿主内置命令]')
-      : ` [重名可用 /${mod.id} ${conflictTarget}]`)
+      : ` [重名可用 ${conflictTargets.map((t) => `/${mod.id} ${t}`).join(' / ')}]`)
     : '';
   const permHint = cmd.ownerOnly ? ' [管理]' : '';
   return `• ${cmd.recommended}${aliasHint}${permHint} — ${cmd.desc || mod.name}${conflictHint}`;
@@ -380,7 +452,7 @@ function renderBriefHelp(modules, { kind, isOwner, cfg }) {
   }
   const footer = ['详细分页：/help', '查板块：/help <板块名>', '查用法：/help <模块名或命令名>'];
   if (kind === 'group' && isOwner && hiddenOwnerCount > 0) {
-    footer.push('管理指令：/help 管理');
+    footer.push('管理指令：私聊发 /help 管理');
   }
   if (cfg?.socialV2?.trpg?.enabled === true) footer.push('跑团专查：.help');
   lines.push(`\n💡 ${footer.join(' · ')}`);
@@ -413,9 +485,14 @@ function renderGroupHelp(groupName, items) {
   return lines.join('\n');
 }
 
-function renderCommandDetails(matchedCmds) {
+function renderCommandDetails(matchedCmds, queryBare = '') {
+  const qBareLow = String(queryBare || '').toLowerCase();
   const lines = matchedCmds.map(({ mod, cmd }) => {
-    const conflictTarget = stripLeadingPrefix(cmd.primaryTrigger || cmd.cmd);
+    const conflicts = Array.isArray(cmd.conflictingTriggers) ? cmd.conflictingTriggers : [];
+    const matchedConflict = qBareLow
+      ? conflicts.find((t) => stripLeadingPrefix(t).toLowerCase() === qBareLow)
+      : null;
+    const conflictTarget = formatDisambigTrigger(matchedConflict || conflicts[0] || cmd.primaryTrigger || cmd.cmd);
     const parts = [
       `🔎 ${cmd.recommended}（来源：${mod.name}${mod.builtin ? '' : ` / ${mod.id}`}）`,
       `• 用法：${cmd.usage}`,
@@ -434,21 +511,27 @@ function renderCommandDetails(matchedCmds) {
 }
 
 /**
- * 解析并响应 0-Token 全局 `/help`（支持 `/帮助`、`/菜单`、极简目录、管理员视图、分页、板块/模块/命令查询与关键词反查）。
+ * 解析并响应 0-Token 全局 `/help`（支持 `/帮助`、`/菜单`、极简视图、管理员视图、分页、板块/模块/命令查询与关键词反查）。
  */
-export function handleGlobalHelpCommand(plainContent, { cfg = null, extensionManager = null, kind = 'group', sessionKey = '', isOwner = false } = {}) {
+export function handleGlobalHelpCommand(plainContent, { cfg = null, extensionManager = null, kind = 'group', sessionKey = '', platform = '', isOwner = false } = {}) {
   const m = GLOBAL_HELP_RE.exec(String(plainContent || '').trim());
   if (!m) return { handled: false };
 
   const query = String(m[1] || '').trim();
-  const { modules } = buildGlobalCommandCatalog({ cfg, extensionManager, kind, sessionKey, isOwner });
+  const { modules } = buildGlobalCommandCatalog({ cfg, extensionManager, kind, sessionKey, platform, isOwner });
 
-  // 1) 管理员专属视图：/help 管理 | /help admin
+  // 1) 管理员专属视图：/help 管理 | /help admin（仅私聊向管理员输出，防止群聊公屏泄露管理指令与停用扩展清单）
   if (HELP_ADMIN_QUERY_RE.test(query)) {
     if (!isOwner) {
       return {
         handled: true,
         reply: '仅主人/管理员可查看管理指令。发送 /help 查看当前会话可用命令。',
+      };
+    }
+    if (kind === 'group') {
+      return {
+        handled: true,
+        reply: '🛡️ 为避免在群聊公屏暴露管理指令与停用扩展清单，请私聊机器人发送 /help 管理 查看。',
       };
     }
     return { handled: true, reply: renderAdminHelp(modules, getDisabledExtensions(extensionManager)) };
@@ -474,7 +557,7 @@ export function handleGlobalHelpCommand(plainContent, { cfg = null, extensionMan
     }
     if (flat.length === 0) {
       const hint = kind === 'group' && isOwner && hiddenOwnerCount > 0
-        ? '（管理员指令请发 /help 管理 查看）'
+        ? '（管理员指令请私聊发 /help 管理 查看）'
         : '（可在控制台启用内置玩法或安装扩展插件）';
       return {
         handled: true,
@@ -511,7 +594,7 @@ export function handleGlobalHelpCommand(plainContent, { cfg = null, extensionMan
     if (totalPages > 1) footer.push(`翻页：/help ${page < totalPages ? page + 1 : 1}`);
     footer.push('极简视图：/help 简版');
     footer.push('查用法：/help <板块/模块/命令>');
-    if (kind === 'group' && isOwner && hiddenOwnerCount > 0) footer.push('管理指令：/help 管理');
+    if (kind === 'group' && isOwner && hiddenOwnerCount > 0) footer.push('管理指令：私聊发 /help 管理');
     if (cfg?.socialV2?.trpg?.enabled === true) footer.push('跑团专查：.help');
     lines.push(`\n💡 ${footer.join(' · ')}`);
     return { handled: true, reply: lines.join('\n') };
@@ -563,7 +646,7 @@ export function handleGlobalHelpCommand(plainContent, { cfg = null, extensionMan
     }
   }
   if (matchedCmds.length > 0) {
-    return { handled: true, reply: renderCommandDetails(matchedCmds) };
+    return { handled: true, reply: renderCommandDetails(matchedCmds, qBare) };
   }
 
   // 7) 模糊匹配模块名（多命中时附带提示）
@@ -608,8 +691,8 @@ export function handleGlobalHelpCommand(plainContent, { cfg = null, extensionMan
     }
   }
 
-  // 10) 仅管理员可见：提示已停用扩展，避免向普通群友泄露停用清单
-  if (isOwner) {
+  // 10) 仅管理员私聊可见：提示已停用扩展，避免在群聊公屏或向普通成员泄露停用清单
+  if (isOwner && kind !== 'group') {
     const disabledHit = getDisabledExtensions(extensionManager).find((d) => (
       d.id.toLowerCase() === qLower
       || d.name.toLowerCase() === qLower
@@ -634,7 +717,7 @@ export function handleGlobalHelpCommand(plainContent, { cfg = null, extensionMan
  * 将统一 `/` 推荐前缀的宿主内置命令转写为原有内置引擎可识别的格式（保留原参数）。
  * 返回 null 表示非内置转写命令。
  */
-export function rewriteUnifiedSlashForBuiltin(plainContent, cfg = null) {
+export function rewriteUnifiedSlashForBuiltin(plainContent, cfg = null, { platform = 'qq' } = {}) {
   const raw = String(plainContent || '').trim();
   if (!raw.startsWith('/')) return null;
   const v2 = cfg?.socialV2 || {};
@@ -659,8 +742,8 @@ export function rewriteUnifiedSlashForBuiltin(plainContent, cfg = null) {
     if (mapped) return `${mapped}${tail}`;
   }
 
-  // 3) /求真、/基米求真 -> 基米求真（兼容 at_only 群显式前缀触发）
-  if (v2.factCheck?.enabled === true) {
+  // 3) /求真、/基米求真 -> 基米求真（仅 QQ 通道内置事实核查处理器；兼容 at_only 群显式前缀触发）
+  if (platform !== 'wechat' && v2.factCheck?.enabled === true) {
     const fcM = /^\/(?:求真|基米求真)(?:\s+([\s\S]*))?$/u.exec(raw);
     if (fcM) {
       const sub = String(fcM[1] || '').trim();
@@ -728,7 +811,7 @@ export function resolveOnMessagePluginSlash(plainContent, extensionManager) {
     const out = [];
     for (const mc of mcs) {
       for (const trig of splitDeclaredMenuTriggers(mc?.cmd)) {
-        if (!trig || trig.startsWith('/') || trig.startsWith('.') || /\s/.test(trig)) continue;
+        if (!trig || trig.startsWith('/') || /\s/.test(trig)) continue;
         if (registeredSlash.has(`/${trig.toLowerCase()}`)) continue;
         const low = trig.toLowerCase();
         if (seen.has(low)) continue;
@@ -739,11 +822,13 @@ export function resolveOnMessagePluginSlash(plainContent, extensionManager) {
     return out;
   };
 
-  // 1) 定向消歧：/插件名|插件ID <纯文字命令> [参数]
+  // 1) 定向消歧：/插件名|插件ID <纯文字或点前缀命令> [参数]
   const scopedM = /^\/([^\s]+)\s+([^\s]+)([\s\S]*)$/.exec(raw);
   if (scopedM) {
     const targetToken = String(scopedM[1] || '').trim().toLowerCase();
-    const cmdPart = stripLeadingPrefix(scopedM[2]);
+    const rawCmdPart = String(scopedM[2] || '').trim();
+    const cmdPartNoSlash = rawCmdPart.replace(/^\/+/, '');
+    const cmdPartBare = stripLeadingPrefix(rawCmdPart);
     const restPart = String(scopedM[3] || '');
     const hit = list.find((item) => {
       const entry = menuById.get(item.id) || item;
@@ -753,9 +838,14 @@ export function resolveOnMessagePluginSlash(plainContent, extensionManager) {
         || String(item.capsuleLabel || '').toLowerCase() === targetToken
         || aliases.some((a) => String(a || '').toLowerCase() === targetToken);
     });
-    if (hit && cmdPart) {
+    if (hit && rawCmdPart) {
       const triggers = getPlainMenuTriggers(hit);
-      const matchedTrig = triggers.find((t) => t.toLowerCase() === cmdPart.toLowerCase());
+      const matchedTrig = triggers.find((t) => {
+        const tLow = t.toLowerCase();
+        return tLow === rawCmdPart.toLowerCase()
+          || tLow === cmdPartNoSlash.toLowerCase()
+          || (cmdPartBare && stripLeadingPrefix(tLow) === cmdPartBare.toLowerCase());
+      });
       if (matchedTrig) {
         return { mode: 'scoped', extensionId: hit.id, rewrittenText: `${matchedTrig}${restPart}` };
       }

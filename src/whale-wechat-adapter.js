@@ -723,7 +723,7 @@ export function createWhaleWeChatAdapter({
             isDirectToBot: false,
             isSelf: true,
           });
-          if (trpgStore?.logs?.getActiveLog?.(sessionKey) && !/^[.。]\s*log\b/i.test(effectiveText)) {
+          if (trpgStore?.logs?.getActiveLog?.(sessionKey) && !/^[.。]\s*log\b/i.test(effectiveBuiltinText)) {
             try {
               trpgStore.logs.appendLine(sessionKey, {
                 senderName: cfg.wechat?.selfName || '骰娘',
@@ -841,6 +841,11 @@ export function createWhaleWeChatAdapter({
           };
         }
       }
+    }
+
+    if (extInbound.rewrittenBuiltinSlash && !tabletopAiDirective && !isOwnerSpeaker) {
+      if (msgId) rememberMsgId(msgId);
+      return { status: 200, payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason: 'non_owner_slash_ignored' } };
     }
 
     const activeRoleName = resolveSessionRole(sessionKey) || rs.role || '';

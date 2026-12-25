@@ -513,16 +513,21 @@ test('command-hub 完善: 非跑团 .r 不误标、组合触发词拆分、群�
     rewrittenText: '取消决斗',
   });
 
-  // 4) 群聊中主人发 /help 不刷出 [管理] 命令，页尾引导 /help 管理；/help 管理 仅管理员可见
+  // 4) 群聊中主人发 /help 不刷出 [管理] 命令，页尾引导私聊发 /help 管理；群聊 /help 管理 不泄密，私聊完整展示
   const ownerGroupOverview = handleGlobalHelpCommand('/help', { cfg: cfgWithAllow, extensionManager: extMgr, kind: 'group', sessionKey: 'qq:group:222', isOwner: true });
   assert.doesNotMatch(ownerGroupOverview.reply, /\/reset/);
   assert.doesNotMatch(ownerGroupOverview.reply, /\/ban/);
-  assert.match(ownerGroupOverview.reply, /管理指令：\/help 管理/);
+  assert.match(ownerGroupOverview.reply, /管理指令：私聊发 \/help 管理/);
 
-  const ownerAdminView = handleGlobalHelpCommand('/help 管理', { cfg: cfgWithAllow, extensionManager: extMgr, kind: 'group', sessionKey: 'qq:group:222', isOwner: true });
-  assert.match(ownerAdminView.reply, /管理员专属指令速查/);
-  assert.match(ownerAdminView.reply, /\/reset/);
-  assert.match(ownerAdminView.reply, /\/ban/);
+  const ownerGroupAdminView = handleGlobalHelpCommand('/help 管理', { cfg: cfgWithAllow, extensionManager: extMgr, kind: 'group', sessionKey: 'qq:group:222', isOwner: true });
+  assert.match(ownerGroupAdminView.reply, /请私聊机器人发送 \/help 管理/);
+  assert.doesNotMatch(ownerGroupAdminView.reply, /\/reset/);
+  assert.doesNotMatch(ownerGroupAdminView.reply, /\/ban/);
+
+  const ownerPrivateAdminView = handleGlobalHelpCommand('/help 管理', { cfg: cfgWithAllow, extensionManager: extMgr, kind: 'private', sessionKey: 'qq:private:10001', isOwner: true });
+  assert.match(ownerPrivateAdminView.reply, /管理员专属指令速查/);
+  assert.match(ownerPrivateAdminView.reply, /\/reset/);
+  assert.match(ownerPrivateAdminView.reply, /\/ban/);
 
   const guestAdminView = handleGlobalHelpCommand('/help admin', { cfg: cfgWithAllow, extensionManager: extMgr, kind: 'group', sessionKey: 'qq:group:222', isOwner: false });
   assert.match(guestAdminView.reply, /仅主人\/管理员可查看管理指令/);
@@ -565,19 +570,76 @@ test('command-hub 完善: 非跑团 .r 不误标、组合触发词拆分、群�
   assert.match(multiMod.reply, /轻量骰子/);
   assert.match(multiMod.reply, /另外也匹配到：进阶骰子/);
 
-  const adminWithDisabled = handleGlobalHelpCommand('/help 管理', { cfg: cfgWithAllow, extensionManager: extMgrWithDisabled, kind: 'group', sessionKey: 'qq:group:222', isOwner: true });
+  const adminWithDisabled = handleGlobalHelpCommand('/help 管理', { cfg: cfgWithAllow, extensionManager: extMgrWithDisabled, kind: 'private', sessionKey: 'qq:private:10001', isOwner: true });
   assert.match(adminWithDisabled.reply, /当前已停用扩展（1）：旧版工具\(old-tool\)/);
 
-  const disabledQueryOwner = handleGlobalHelpCommand('/help old-tool', { cfg: cfgWithAllow, extensionManager: extMgrWithDisabled, kind: 'group', sessionKey: 'qq:group:222', isOwner: true });
-  assert.match(disabledQueryOwner.reply, /当前已停用/);
+  const disabledQueryOwnerPrivate = handleGlobalHelpCommand('/help old-tool', { cfg: cfgWithAllow, extensionManager: extMgrWithDisabled, kind: 'private', sessionKey: 'qq:private:10001', isOwner: true });
+  assert.match(disabledQueryOwnerPrivate.reply, /当前已停用/);
+
+  const disabledQueryOwnerGroup = handleGlobalHelpCommand('/help old-tool', { cfg: cfgWithAllow, extensionManager: extMgrWithDisabled, kind: 'group', sessionKey: 'qq:group:222', isOwner: true });
+  assert.doesNotMatch(disabledQueryOwnerGroup.reply, /当前已停用/, '群聊中即使主人查询也不应公屏泄露停用扩展');
 
   const disabledQueryGuest = handleGlobalHelpCommand('/help old-tool', { cfg: cfgWithAllow, extensionManager: extMgrWithDisabled, kind: 'group', sessionKey: 'qq:group:222', isOwner: false });
   assert.doesNotMatch(disabledQueryGuest.reply, /当前已停用/);
+
+  // 7) 子触发词分别剥离参数占位、恢复 /.r 路由、点前缀与多子词精确冲突消歧提示
+  assert.deepEqual(splitDeclaredMenuTriggers('查询 [目标] / 状态 [目标]'), ['查询', '状态']);
+  const conflictSubMgr = makeFakeExtensionManager([
+    {
+      id: 'ext-a',
+      name: '扩展甲',
+      menuGroup: '实用工具',
+      menuCommands: [
+        { cmd: '查询 [目标] / 状态 [目标]', desc: '查状态', scope: 'all' },
+        { cmd: '接战 / 拒绝', desc: '应战或拒绝', scope: 'group' },
+        { cmd: '.r', desc: '甲掷骰', scope: 'all' },
+      ],
+      commands: [],
+    },
+    {
+      id: 'ext-b',
+      name: '扩展乙',
+      menuGroup: '实用工具',
+      menuCommands: [
+        { cmd: '拒绝', desc: '乙拒绝', scope: 'group' },
+        { cmd: '.r', desc: '乙掷骰', scope: 'all' },
+      ],
+      commands: [],
+    },
+  ]);
+  assert.deepEqual(resolveOnMessagePluginSlash('/查询 foo', conflictSubMgr), {
+    mode: 'unified',
+    extensionId: 'ext-a',
+    rewrittenText: '查询 foo',
+  });
+  // 单插件 /.r 路由恢复正常
+  const singleDotMgr = makeFakeExtensionManager([
+    { id: 'dice-lite', name: '轻量骰子', menuCommands: [{ cmd: '.r', desc: '掷骰', scope: 'all' }], commands: [] },
+  ]);
+  assert.deepEqual(resolveOnMessagePluginSlash('/.r 1d100', singleDotMgr), {
+    mode: 'unified',
+    extensionId: 'dice-lite',
+    rewrittenText: '.r 1d100',
+  });
+  // 点前缀重名消歧提示保留 .r 且定向解析可执行
+  const dotDetail = handleGlobalHelpCommand('/help .r', { cfg: cfgWithAllow, extensionManager: conflictSubMgr, kind: 'group', isOwner: false });
+  assert.match(dotDetail.reply, /\/ext-a \.r/);
+  assert.match(dotDetail.reply, /\/ext-b \.r/);
+  assert.deepEqual(resolveOnMessagePluginSlash('/ext-b .r 2d6', conflictSubMgr), {
+    mode: 'scoped',
+    extensionId: 'ext-b',
+    rewrittenText: '.r 2d6',
+  });
+  // 组合触发词冲突时，/help 拒绝 提示 /ext-a 拒绝（而不是 /ext-a 接战）
+  const rejectDetail = handleGlobalHelpCommand('/help 拒绝', { cfg: cfgWithAllow, extensionManager: conflictSubMgr, kind: 'group', isOwner: false });
+  assert.match(rejectDetail.reply, /\/ext-a 拒绝/);
+  assert.doesNotMatch(rejectDetail.reply, /\/ext-a 接战/);
 });
 
 test('command-hub 微信端接入: Whale 分发器支持 /help、定向消歧、组合 onMessage 斜杠转发与内置 /跑团 放行', async () => {
   const hookCalls = [];
   const cmdCalls = [];
+  const asyncEnqueued = [];
   const extMgr = {
     getMenuCatalog: () => [
       {
@@ -594,10 +656,18 @@ test('command-hub 微信端接入: Whale 分发器支持 /help、定向消歧、
         menuCommands: [{ cmd: '接战 / 拒绝', desc: '应战或拒绝', scope: 'group' }],
         commands: [],
       },
+      {
+        id: 'soft-probe',
+        name: '软探针',
+        menuGroup: '实用工具',
+        menuCommands: [{ cmd: '查状态', desc: '非阻断状态探针', scope: 'all' }],
+        commands: [],
+      },
     ],
     list: () => [
       { id: 'plug-b', name: '插件乙', enabled: true, loadFailed: false, commands: ['/ping'] },
       { id: 'group-duel', name: '恶魔轮盘', enabled: true, loadFailed: false, commands: [] },
+      { id: 'soft-probe', name: '软探针', enabled: true, loadFailed: false, commands: [] },
     ],
     runCommand: async (cmd, _ctx, opts) => {
       cmdCalls.push({ cmd, extensionId: opts?.extensionId || '' });
@@ -607,9 +677,18 @@ test('command-hub 微信端接入: Whale 分发器支持 /help、定向消歧、
       return { handled: false };
     },
     runHook: async (_name, ctx, opts) => {
-      hookCalls.push({ text: ctx.text, onlyPluginIds: opts?.onlyPluginIds || null });
+      hookCalls.push({
+        text: ctx.text,
+        rawText: ctx.rawText,
+        onlyPluginIds: opts?.onlyPluginIds || null,
+        excludePluginIds: opts?.excludePluginIds || null,
+        skipObservers: Boolean(opts?.skipObservers),
+      });
       if (opts?.onlyPluginIds?.includes('group-duel') && ctx.text === '接战') {
         return { blocked: true, replies: [{ extensionId: 'group-duel', reply: '已应战！' }] };
+      }
+      if (opts?.onlyPluginIds?.includes('soft-probe') && ctx.text === '查状态') {
+        return { blocked: false, replies: [{ extensionId: 'soft-probe', reply: '检查完成' }], extraPrompts: ['[probe-ok]'] };
       }
       return { blocked: false, replies: [] };
     },
@@ -618,31 +697,32 @@ test('command-hub 微信端接入: Whale 分发器支持 /help、定向消歧、
   const deps = {
     rememberMsgId: () => {},
     recordConversationHistory: () => {},
-    enqueueAsyncTextMessage: () => {},
+    enqueueAsyncTextMessage: (m) => { asyncEnqueued.push(m); },
     appendActivity: () => {},
     runtimeState: { totalReplied: 0 },
     log: () => {},
   };
-  const baseArgs = (effectiveText) => ({
+  const baseArgs = (effectiveText, { isOwnerSpeaker = false } = {}) => ({
     extensionManager: extMgr,
-    extCtx: { platform: 'wechat', sessionKey: 'wechat:group:800001', kind: 'group', isGroup: true, userId: '800002', isOwner: false, text: effectiveText, rawText: effectiveText },
+    extCtx: { platform: 'wechat', sessionKey: 'wechat:group:800001', kind: 'group', isGroup: true, userId: '800002', isOwner: isOwnerSpeaker, text: effectiveText, rawText: effectiveText },
     effectiveText,
     msgId: 'm1',
     isGroup: true,
     groupNumId: '800001',
     senderNumId: '800002',
     senderName: '群友',
-    isOwnerSpeaker: false,
-    activeChatRecord: null,
+    isOwnerSpeaker,
+    activeChatRecord: { id: '800001' },
     cfg: BASE_CFG,
   });
 
-  // 1) /help 简版
+  // 1) /help 简版（微信端自动过滤 QQ 专属内置模块：求真 / 成语 / 视频提取）
   const rHelp = await dispatchWhaleExtensionInbound(baseArgs('/help 简版'), deps);
   assert.equal(rHelp.handled, true);
   assert.equal(rHelp.outcome.payload.commandType, 'help');
   assert.match(rHelp.outcome.payload.reply, /功能目录/);
   assert.match(rHelp.outcome.payload.reply, /恶魔轮盘/);
+  assert.doesNotMatch(rHelp.outcome.payload.reply, /成语解析|基米求真|外链视频提取/);
 
   // 2) 定向消歧 /plug-b ping hi
   const rScoped = await dispatchWhaleExtensionInbound(baseArgs('/plug-b ping hi'), deps);
@@ -650,14 +730,37 @@ test('command-hub 微信端接入: Whale 分发器支持 /help、定向消歧、
   assert.equal(rScoped.outcome.payload.reply, 'wx-pong:/ping hi');
   assert.equal(cmdCalls[0].extensionId, 'plug-b');
 
-  // 3) 组合 onMessage 斜杠转发 /接战
+  // 3) 组合 onMessage 斜杠转发 /接战（定向调用跳过观察广播，保留 rawText）
   const rSlash = await dispatchWhaleExtensionInbound(baseArgs('/接战'), deps);
   assert.equal(rSlash.handled, true);
   assert.equal(rSlash.outcome.payload.reply, '已应战！');
-  assert.deepEqual(hookCalls[0], { text: '接战', onlyPluginIds: ['group-duel'] });
+  assert.deepEqual(hookCalls[0], {
+    text: '接战',
+    rawText: '/接战',
+    onlyPluginIds: ['group-duel'],
+    excludePluginIds: null,
+    skipObservers: true,
+  });
 
-  // 4) 非管理员 /跑团 帮助 不被斜杠守卫吞掉，返回 rewrittenBuiltinSlash='.help'
+  // 4) 非阻断定向回复不截断主流程、异步入队并保留 extraPromptText、后续通用钩子排除已执行目标
+  hookCalls.length = 0;
+  const rSoft = await dispatchWhaleExtensionInbound(baseArgs('/查状态', { isOwnerSpeaker: true }), deps);
+  assert.equal(rSoft.handled, false);
+  assert.equal(rSoft.extraPromptText, '[probe-ok]');
+  assert.equal(asyncEnqueued.length, 1);
+  assert.equal(asyncEnqueued[0].text, '检查完成');
+  assert.equal(hookCalls.length, 2);
+  assert.deepEqual(hookCalls[0].onlyPluginIds, ['soft-probe']);
+  assert.equal(hookCalls[0].skipObservers, true);
+  assert.deepEqual(hookCalls[1].excludePluginIds, ['soft-probe']);
+  assert.equal(hookCalls[1].skipObservers, false);
+
+  // 5) 非管理员 /跑团 帮助 放行并改写为 .help；微信端 /求真 不改写并被非管理员斜杠守卫拦截
   const rBuiltin = await dispatchWhaleExtensionInbound(baseArgs('/跑团 帮助'), deps);
   assert.equal(rBuiltin.handled, false);
   assert.equal(rBuiltin.rewrittenBuiltinSlash, '.help');
+
+  const rWxFactCheck = await dispatchWhaleExtensionInbound(baseArgs('/求真 地球是平的吗'), deps);
+  assert.equal(rWxFactCheck.handled, true);
+  assert.equal(rWxFactCheck.outcome.payload.reason, 'non_owner_slash_ignored');
 });

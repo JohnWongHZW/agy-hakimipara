@@ -1329,6 +1329,8 @@ export function createIncomingCommandAndChatHandler({
         }
         saveSocialV2State?.({ key });
       };
+      let targetedExcludedPluginIds = null;
+      const deferredTargetedHistoryRecords = [];
       if (plainContent.startsWith('/')) {
         const scopedExt = resolveScopedExtensionCommand(plainContent, extensionManager);
         if (scopedExt && typeof extensionManager.runCommand === 'function') {
@@ -1369,9 +1371,12 @@ export function createIncomingCommandAndChatHandler({
           return;
         }
         if (onMsgSlash?.extensionId && onMsgSlash.rewrittenText) {
-          const targetedCtx = { ...extCtx, text: onMsgSlash.rewrittenText, rawText: onMsgSlash.rewrittenText };
+          targetedExcludedPluginIds = [onMsgSlash.extensionId];
+          const targetedCtx = { ...extCtx, text: onMsgSlash.rewrittenText };
           const targetedHook = await extensionManager.runHook('onMessage', targetedCtx, {
             onlyPluginIds: [onMsgSlash.extensionId],
+            skipObservers: true,
+            skipIncomingSubscription: true,
             replySource: ticket.replySource,
             admitEpoch: ticket.admitEpoch,
           });
@@ -1397,13 +1402,11 @@ export function createIncomingCommandAndChatHandler({
           const effectiveTargetedHistory = Array.isArray(targetedHook?.historyRecords) && targetedHook.historyRecords.length > 0
             ? targetedHook.historyRecords
             : targetedFallbackHistory;
-          if (effectiveTargetedHistory.length > 0) {
-            const wantUserMsg = isTargetedBlocked
-              ? effectiveTargetedHistory.some((r) => r?.recordUserMessage !== false)
-              : false;
-            writeExtensionHistory(effectiveTargetedHistory, { includeUserMessage: wantUserMsg });
-          }
-          if (isTargetedBlocked || targetedReplied.length > 0) {
+          if (isTargetedBlocked) {
+            if (effectiveTargetedHistory.length > 0) {
+              const wantUserMsg = effectiveTargetedHistory.some((r) => r?.recordUserMessage !== false);
+              writeExtensionHistory(effectiveTargetedHistory, { includeUserMessage: wantUserMsg });
+            }
             const targetedSummary = formatExtActivity(
               targetedReplied.map((r) => r.historySummary || r.reply).filter(Boolean).join(' / '),
               60,
@@ -1411,9 +1414,16 @@ export function createIncomingCommandAndChatHandler({
             appendActivity?.(`${key} [ext:${onMsgSlash.extensionId}] 统一斜杠转 onMessage：${formatExtActivity(plainContent, 60)}${targetedSummary ? ` -> ${targetedSummary}` : ''}`);
             return;
           }
+          if (effectiveTargetedHistory.length > 0) {
+            deferredTargetedHistoryRecords.push(...effectiveTargetedHistory);
+          }
         }
       }
-      const msgHook = await extensionManager.runHook('onMessage', extCtx, { replySource: ticket.replySource, admitEpoch: ticket.admitEpoch });
+      const msgHook = await extensionManager.runHook('onMessage', extCtx, {
+        ...(targetedExcludedPluginIds ? { excludePluginIds: targetedExcludedPluginIds } : {}),
+        replySource: ticket.replySource,
+        admitEpoch: ticket.admitEpoch,
+      });
       const fallbackHistoryRecords = [];
       const repliedEntries = [];
       if (Array.isArray(msgHook?.replies)) {
@@ -1428,9 +1438,12 @@ export function createIncomingCommandAndChatHandler({
         }
       }
       const isBlockedByExt = Boolean(msgHook?.blocked || msgHook?.block);
-      const effectiveHistoryRecords = Array.isArray(msgHook?.historyRecords) && msgHook.historyRecords.length > 0
-        ? msgHook.historyRecords
-        : fallbackHistoryRecords;
+      const effectiveHistoryRecords = [
+        ...deferredTargetedHistoryRecords,
+        ...(Array.isArray(msgHook?.historyRecords) && msgHook.historyRecords.length > 0
+          ? msgHook.historyRecords
+          : fallbackHistoryRecords),
+      ];
       if (effectiveHistoryRecords.length > 0) {
         if (isBlockedByExt) {
           const wantUserMsg = effectiveHistoryRecords.some((r) => r?.recordUserMessage !== false);

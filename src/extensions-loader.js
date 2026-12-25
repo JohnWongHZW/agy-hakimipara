@@ -1120,17 +1120,32 @@ export function createExtensionManager({
     );
   }
 
-  function runHook(hookName, ctx = {}, { tickAllowlist = [], onlyPluginIds = null, heartSnapshot = null, heartOnly = false, replySource, admitEpoch } = {}) {
+  function runHook(hookName, ctx = {}, {
+    tickAllowlist = [],
+    onlyPluginIds = null,
+    excludePluginIds = null,
+    skipObservers = false,
+    skipIncomingSubscription = false,
+    heartSnapshot = null,
+    heartOnly = false,
+    replySource,
+    admitEpoch,
+  } = {}) {
     // Never allow broadcast, including when called manually without a ticket.
     if (hookName === 'onReplyDelivered') return Promise.resolve({});
-    if (hookName === 'onMessage') subscriptions.incoming(ctx, replySource, { admitEpoch });
+    if (hookName === 'onMessage' && !skipIncomingSubscription) subscriptions.incoming(ctx, replySource, { admitEpoch });
     const offer = hookName === 'onBeforeWake' ? subscriptions.wake(ctx, replySource) : null;
-    const selected = Array.isArray(onlyPluginIds) && onlyPluginIds.length > 0
+    let selected = Array.isArray(onlyPluginIds) && onlyPluginIds.length > 0
       ? new Set(onlyPluginIds)
       : (hookName === 'onTick' ? new Set(tickAllowlist) : (hookName === 'onBeforeWake' && heartOnly ? new Set(['hakimi-heart']) : null));
+    if (Array.isArray(excludePluginIds) && excludePluginIds.length > 0) {
+      const excluded = new Set(excludePluginIds);
+      const base = selected ? [...selected] : [...registry.keys()];
+      selected = new Set(base.filter((id) => !excluded.has(id)));
+    }
     const dispatch = async () => {
       await servingBarrier;
-      if (hookName === 'onMessage') enqueueObservations(ctx);
+      if (hookName === 'onMessage' && !skipObservers) enqueueObservations(ctx);
       if (hookName !== 'onBeforeWake') return dispatchHook(hookName, ctx, selected, null);
       const result = await dispatchHook(hookName, { ...ctx, replyDeliveryAvailable: !!offer },
         selected, ctx.isOwnerSession === true ? heartSnapshot : null, offer?.request);

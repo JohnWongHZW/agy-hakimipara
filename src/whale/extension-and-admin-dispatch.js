@@ -252,6 +252,7 @@ export async function dispatchWhaleExtensionInbound({
     extensionManager,
     kind: isGroup ? 'group' : 'private',
     sessionKey: extCtx.sessionKey,
+    platform: 'wechat',
     isOwner: isOwnerSpeaker,
   });
   if (helpRes?.handled) {
@@ -274,7 +275,8 @@ export async function dispatchWhaleExtensionInbound({
     };
   }
 
-  let extraPromptText = '';
+  const extraPromptParts = [];
+  let targetedExcludedPluginIds = null;
   if (extensionManager) {
     const buildExtCmdOutcome = (extCmd, fallbackExtId = 'cmd', label = '') => {
       if (msgId) rememberMsgId(msgId);
@@ -344,8 +346,13 @@ export async function dispatchWhaleExtensionInbound({
             };
           }
           if (onMsgSlash?.extensionId && onMsgSlash.rewrittenText) {
-            const targetedCtx = { ...extCtx, text: onMsgSlash.rewrittenText, rawText: onMsgSlash.rewrittenText };
-            const targetedHook = await extensionManager.runHook('onMessage', targetedCtx, { onlyPluginIds: [onMsgSlash.extensionId] });
+            targetedExcludedPluginIds = [onMsgSlash.extensionId];
+            const targetedCtx = { ...extCtx, text: onMsgSlash.rewrittenText };
+            const targetedHook = await extensionManager.runHook('onMessage', targetedCtx, {
+              onlyPluginIds: [onMsgSlash.extensionId],
+              skipObservers: true,
+              skipIncomingSubscription: true,
+            });
             const isTargetedBlocked = Boolean(targetedHook?.blocked || targetedHook?.block || targetedHook?.handled || targetedHook?.skipAI || targetedHook?.skipAi);
             const targetedRepliesList = Array.isArray(targetedHook?.replies)
               ? targetedHook.replies
@@ -354,12 +361,18 @@ export async function dispatchWhaleExtensionInbound({
             const targetedHistory = Array.isArray(targetedHook?.historyRecords) && targetedHook.historyRecords.length > 0
               ? targetedHook.historyRecords
               : targetedRepliesList.filter((r) => r?.recordToHistory === true);
-            if (targetedHistory.length > 0) {
-              const wantUser = isTargetedBlocked ? targetedHistory.some((r) => r?.recordUserMessage !== false) : false;
-              recordExtHistoryEntries(targetedHistory, { includeUserMessage: wantUser });
+            if (Array.isArray(targetedHook?.extraPrompts) && targetedHook.extraPrompts.length > 0) {
+              for (const p of targetedHook.extraPrompts) {
+                const s = String(p?.text ?? p ?? '').trim();
+                if (s) extraPromptParts.push(s);
+              }
             }
-            if (isTargetedBlocked || targetedBubbles.length > 0) {
+            if (isTargetedBlocked) {
               if (msgId) rememberMsgId(msgId);
+              if (targetedHistory.length > 0) {
+                const wantUser = targetedHistory.some((r) => r?.recordUserMessage !== false);
+                recordExtHistoryEntries(targetedHistory, { includeUserMessage: wantUser });
+              }
               if (targetedBubbles.length) runtimeState.totalReplied += 1;
               const joined = targetedBubbles.join('\n');
               appendActivity?.(`${extCtx.sessionKey} [ext:${onMsgSlash.extensionId}] 统一斜杠转 onMessage：${trimmedEffective.slice(0, 60)}${joined ? ` -> ${joined.slice(0, 50)}` : ''}`);
@@ -378,6 +391,13 @@ export async function dispatchWhaleExtensionInbound({
                 },
               };
             }
+            // 非阻断定向回复：与普通钩子保持一致，仅异步入队回复并继续后续主流程
+            for (const tb of targetedBubbles) {
+              try { enqueueAsyncTextMessage({ target: activeChatRecord, text: tb }); } catch {}
+            }
+            if (targetedHistory.length > 0) {
+              recordExtHistoryEntries(targetedHistory, { includeUserMessage: false });
+            }
           }
         } catch (err) {
           log(`[whale-wechat] 扩展统一斜杠转发异常: ${err?.message ?? err}`);
@@ -387,7 +407,11 @@ export async function dispatchWhaleExtensionInbound({
 
     if (typeof extensionManager.runHook === 'function') {
       try {
-        const hookRes = await extensionManager.runHook('onMessage', extCtx);
+        const hookRes = await extensionManager.runHook(
+          'onMessage',
+          extCtx,
+          targetedExcludedPluginIds ? { excludePluginIds: targetedExcludedPluginIds } : {},
+        );
         if (hookRes && typeof hookRes === 'object') {
           const isBlocked = Boolean(
             hookRes.blocked || hookRes.block || hookRes.handled || hookRes.skipAI || hookRes.skipAi,
@@ -402,11 +426,10 @@ export async function dispatchWhaleExtensionInbound({
             ? hookRes.historyRecords
             : repliesList.filter((r) => r?.recordToHistory === true);
           if (Array.isArray(hookRes.extraPrompts) && hookRes.extraPrompts.length > 0) {
-            extraPromptText = hookRes.extraPrompts
-              .map((p) => String(p?.text ?? p ?? '').trim())
-              .filter(Boolean)
-              .join('\n')
-              .slice(0, 1200);
+            for (const p of hookRes.extraPrompts) {
+              const s = String(p?.text ?? p ?? '').trim();
+              if (s) extraPromptParts.push(s);
+            }
           }
 
           if (isBlocked) {
@@ -452,7 +475,8 @@ export async function dispatchWhaleExtensionInbound({
     }
   }
 
-  const rewrittenBuiltinSlash = rewriteUnifiedSlashForBuiltin(trimmedEffective, cfg);
+  const extraPromptText = extraPromptParts.join('\n').slice(0, 1200);
+  const rewrittenBuiltinSlash = rewriteUnifiedSlashForBuiltin(trimmedEffective, cfg, { platform: 'wechat' });
   if (trimmedEffective.startsWith('/') && !isOwnerSpeaker && !rewrittenBuiltinSlash) {
     if (msgId) rememberMsgId(msgId);
     return {
