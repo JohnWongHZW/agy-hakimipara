@@ -478,7 +478,7 @@ function mergeProfilesByUser(rows) {
       lastSeenAt: arr.reduce((mx, x) => Math.max(mx, Number(x.lastSeenAt) || 0), 0),
       updatedAt: arr.reduce((mx, x) => Math.max(mx, Number(x.updatedAt) || 0), 0),
       _mergedScopeLabel: scopeSummary,
-      _scopes: arr.map((x) => ({ groupId: x.groupId, groupName: x.groupName || '' })),
+      _scopes: arr.map((x) => ({ groupId: x.groupId, groupName: x.groupName || '', isFriend: Boolean(x.isFriend), platform: x.platform || '' })),
     });
   }
   return merged;
@@ -489,10 +489,11 @@ function getFilteredMemProfiles() {
   const q = memUiState.search.trim().toLowerCase();
   const filtered = baseList.filter((p) => {
     if (memUiState.groupId && String(p.groupId) !== memUiState.groupId) return false;
-    if (memUiState.filter === 'friends' && !((p.isFriend && p.platform !== 'wechat') || p.groupId === 'private')) return false;
-    if (memUiState.filter === 'wechat_friends' && !(p.groupId === 'wechat:private' || (p.platform === 'wechat' && p.isFriend))) return false;
-    if (memUiState.filter === 'qq_groups' && !(p.groupId && p.groupId !== 'private' && !String(p.groupId).startsWith('wechat:'))) return false;
-    if (memUiState.filter === 'wechat_groups' && !(String(p.groupId || '').startsWith('wechat:') && p.groupId !== 'wechat:private')) return false;
+    const scopes = Array.isArray(p._scopes) && p._scopes.length ? p._scopes : [p];
+    if (memUiState.filter === 'friends' && !scopes.some((s) => (s.isFriend && s.platform !== 'wechat') || s.groupId === 'private')) return false;
+    if (memUiState.filter === 'wechat_friends' && !scopes.some((s) => s.groupId === 'wechat:private' || (s.platform === 'wechat' && s.isFriend))) return false;
+    if (memUiState.filter === 'qq_groups' && !scopes.some((s) => s.groupId && s.groupId !== 'private' && !String(s.groupId).startsWith('wechat:'))) return false;
+    if (memUiState.filter === 'wechat_groups' && !scopes.some((s) => String(s.groupId || '').startsWith('wechat:') && s.groupId !== 'wechat:private')) return false;
     if (memUiState.filter === 'summary' && !String(p.summary || '').trim()) return false;
     if (memUiState.filter === 'dm' && !p.hasDm) return false;
     if (memUiState.filter === 'tags' && !(Array.isArray(p.tags) && p.tags.length > 0)) return false;

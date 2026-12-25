@@ -342,7 +342,11 @@ test('Issue #285: 记忆与好感度范围筛选器正确区分 QQ 私聊 / 微�
   assert.ok(memJs.includes("s === 'wechat:private' ? '微信私聊'"));
   assert.ok(memJs.includes("memUiState.filter === 'wechat_friends'"));
   assert.ok(memJs.includes("memUiState.filter === 'wechat_groups'"));
+  assert.ok(memJs.includes('const scopes = Array.isArray(p._scopes) && p._scopes.length ? p._scopes : [p]'), '同人合并后必须按全部 _scopes 筛选，不漏关联微信好友或群成员');
   assert.ok(memHtml.includes('data-mem-filter="wechat_friends"'));
   assert.ok(memHtml.includes('data-mem-filter="qq_groups"'));
   assert.ok(memHtml.includes('data-mem-filter="wechat_groups"'));
+
+  const whaleSrc = fs.readFileSync(path.join(process.cwd(), 'src/whale-wechat-adapter.js'), 'utf8');
+  assert.ok(whaleSrc.includes('isGroup\n        ? (senderUpsert?.record?.name'), '微信群聊缺少昵称时严禁回退读取私人通讯录备注 remark');
 });

@@ -559,7 +559,11 @@ export function createWhaleWeChatAdapter({
       deferSave: true,
     });
     if (!hasReadableInboundName) {
-      const cachedNick = sanitizeDisplayName(senderUpsert?.record?.remark || senderUpsert?.record?.name || '', 48);
+      // 隐私边界（#284）：微信群聊严禁读取私人通讯录备注 remark，仅回退公开 name；私聊才允许回退 remark
+      const fallbackRaw = isGroup
+        ? (senderUpsert?.record?.name || '')
+        : (senderUpsert?.record?.remark || senderUpsert?.record?.name || '');
+      const cachedNick = sanitizeDisplayName(fallbackRaw, 48);
       if (cachedNick && !/^wxid_[a-z0-9_-]{3,}$/i.test(cachedNick)) {
         senderName = cachedNick;
       }
