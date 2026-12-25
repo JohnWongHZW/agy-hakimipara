@@ -587,6 +587,23 @@ export function createMediaAndVoiceActions(deps) {
     stickerSaveDebounceTimer.unref?.();
   }
 
+  function resolveTurnAwareMediaDelayMs(key, rawJitterMs) {
+    const baseMs = Math.max(0, Math.round(Number(rawJitterMs) || 0));
+    if (baseMs <= 0) return 0;
+    try {
+      const ck = typeof canonicalV2Key === 'function' ? (canonicalV2Key(key) || key) : key;
+      const st = typeof getSocialV2State === 'function' ? getSocialV2State(ck) : null;
+      const wakeTs = Math.max(Number(st?.wakeConfig?.lastWakeAt) || 0, Number(st?.lastWakeAt) || 0);
+      if (wakeTs > 0) {
+        const elapsed = Date.now() - wakeTs;
+        if (elapsed >= 0 && elapsed < 90_000) {
+          return Math.max(0, baseMs - elapsed);
+        }
+      }
+    } catch {}
+    return baseMs;
+  }
+
   async function sendStickerV2(key, stickerRef, options = {}) {
     const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
     const entry = await getStickerImageData(stickerRef, key);
@@ -666,7 +683,7 @@ export function createMediaAndVoiceActions(deps) {
       || activeSendChainStore.getStore() === sendChainKey(key);
     const delayBeforeSendMs = Number.isFinite(Number(options?.customDelayMs))
       ? Math.max(0, Math.round(Number(options.customDelayMs)))
-      : (isInlineChain ? 0 : randInt(800, 2000));
+      : (isInlineChain ? 0 : resolveTurnAwareMediaDelayMs(key, randInt(800, 2000)));
     let data;
     if (isInlineChain) {
       if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
@@ -808,22 +825,27 @@ export function createMediaAndVoiceActions(deps) {
   async function sendSelfImageV2(key) {
     const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
     const selfPath = resolveSelfAvatarPath();
-    if (!fs.existsSync(selfPath)) throw new Error('未找到猫猫形象图片 assets/cat-avatar.png');
-    const stat = fs.statSync(selfPath);
+    let stat;
+    try {
+      stat = fs.statSync(selfPath);
+    } catch {
+      throw new Error('未找到猫猫形象图片 assets/cat-avatar.png');
+    }
     if (stat.size > 8 * 1024 * 1024) throw new Error('形象图片过大（超过 8MB）');
-    const buf = fs.readFileSync(selfPath);
     const partsSelfImg = parsePlatformKey(key);
     if (!partsSelfImg) throw new Error(`无效会话 key: ${key}`);
     const { kind, id } = partsSelfImg;
-    const segments = [{ type: 'image', data: { file: 'base64://' + buf.toString('base64') } }];
     const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
-    const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
     let sendResolve;
     let sendReject;
     const sendResult = new Promise((resolve, reject) => { sendResolve = resolve; sendReject = reject; });
     let sendChain = sendChainFor(key).then(async () => {
       try {
-        await sleep(randInt(1200, 2600));
+        const buf = await fs.promises.readFile(selfPath);
+        const segments = [{ type: 'image', data: { file: 'base64://' + buf.toString('base64') } }];
+        const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
+        const selfImgDelayMs = resolveTurnAwareMediaDelayMs(key, randInt(1200, 2600));
+        if (selfImgDelayMs > 0) await sleep(selfImgDelayMs);
         assertSendAllowed();
         const data = await getBotForKey(key).call(action, params, { timeoutMs: 20000 });
         sendResolve(data);
@@ -970,8 +992,16 @@ export function createMediaAndVoiceActions(deps) {
     const stat = fs.statSync(realPath);
     if (!stat.isFile()) throw new Error('目标不是普通图片文件');
     if (stat.size > MAX_MEDIA_BYTES) throw new Error(`生成图片过大（超过 ${Math.round(MAX_MEDIA_BYTES / 1024 / 1024)}MB）`);
-    const buf = fs.readFileSync(realPath);
-    const mimeType = mimeFromBuffer(buf);
+    const headerBuf = Buffer.alloc(Math.min(16, Math.max(0, stat.size)));
+    if (headerBuf.length > 0) {
+      const fd = fs.openSync(realPath, 'r');
+      try {
+        fs.readSync(fd, headerBuf, 0, headerBuf.length, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    const mimeType = mimeFromBuffer(headerBuf);
     if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mimeType)) {
       throw new Error('文件内容不是受支持的图片格式');
     }
@@ -981,29 +1011,32 @@ export function createMediaAndVoiceActions(deps) {
     const partsGenImg = parsePlatformKey(key);
     if (!partsGenImg) throw new Error(`无效会话 key: ${key}`);
     const { kind, id } = partsGenImg;
-    const segments = [];
+    const prefixSegments = [];
     const replyToMessageId = options.replyToMessageId;
     const atUserId = options.atUserId;
     if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
       const rid = String(replyToMessageId).trim();
       if (!/^-?[1-9]\d*$/.test(rid)) throw new Error('replyToMessageId 必须是非零整数（消息 id 可能为负数）');
-      segments.push({ type: 'reply', data: { id: rid } });
+      prefixSegments.push({ type: 'reply', data: { id: rid } });
     }
     if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
       const at = String(atUserId).trim();
       if (!/^\d+$/.test(at)) throw new Error('atUserId 必须是正整数 QQ 号，且不能为 all');
-      segments.push({ type: 'at', data: { qq: at } });
+      prefixSegments.push({ type: 'at', data: { qq: at } });
     }
-    segments.push({ type: 'image', data: { file: 'base64://' + buf.toString('base64') } });
 
     const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
-    const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
     let sendResolve;
     let sendReject;
     const sendResult = new Promise((resolve, reject) => { sendResolve = resolve; sendReject = reject; });
     let sendChain = sendChainFor(key).then(async () => {
       try {
-        await sleep(randInt(800, 1800));
+        checkImageBudget(key);
+        const buf = await fs.promises.readFile(realPath);
+        const segments = [...prefixSegments, { type: 'image', data: { file: 'base64://' + buf.toString('base64') } }];
+        const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
+        const genImgDelayMs = resolveTurnAwareMediaDelayMs(key, randInt(800, 1800));
+        if (genImgDelayMs > 0) await sleep(genImgDelayMs);
         assertSendAllowed();
         const data = await sendImageOnChain(key, action, params);
         sendResolve(data);
@@ -1097,7 +1130,7 @@ export function createMediaAndVoiceActions(deps) {
       || activeSendChainStore.getStore() === sendChainKey(key);
     const delayBeforeSendMs = Number.isFinite(Number(customDelayMs))
       ? Math.max(0, Math.round(Number(customDelayMs)))
-      : (isInlineChain ? 0 : randInt(700, 1500));
+      : (isInlineChain ? 0 : resolveTurnAwareMediaDelayMs(key, randInt(700, 1500)));
     let data;
     if (isInlineChain) {
       if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
@@ -1605,7 +1638,10 @@ export function createMediaAndVoiceActions(deps) {
       batches.get(scope).push(entry);
     }
     if (batches.size > 1) {
-      for (const batch of batches.values()) await runSlangResearch(batch);
+      const batchList = [...batches.values()];
+      for (let i = 0; i < batchList.length; i += 2) {
+        await Promise.all(batchList.slice(i, i + 2).map((b) => runSlangResearch(b)));
+      }
       return;
     }
     const targets = candidates.filter((e) => e && !slangResearchingIds.has(e.id));

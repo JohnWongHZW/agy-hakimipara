@@ -1065,6 +1065,15 @@ export class OneBotClient extends EventEmitter {
         this._emitError(new Error('反向 WebSocket 连入被拒绝：Access Token 不匹配 (401)'));
         return true;
       }
+    } else {
+      const peerAddr = String(req?.socket?.remoteAddress || '').trim().toLowerCase();
+      const isLoopbackPeer = !peerAddr || peerAddr === '127.0.0.1' || peerAddr === '::1' || peerAddr === '::ffff:127.0.0.1';
+      if (!isLoopbackPeer && this.allowUnauthenticatedRemoteReverseWs !== true) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nReverse OneBot WS requires accessToken for non-loopback peers\r\n');
+        socket.destroy();
+        this._emitError(new Error(`反向 WebSocket 安全拦截：未配置 Access Token 时拒绝非本机回环连入 (${peerAddr})`));
+        return true;
+      }
     }
 
     const wsKey = String(req.headers['sec-websocket-key'] || '').trim();

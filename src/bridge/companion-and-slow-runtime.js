@@ -508,14 +508,21 @@ export function createCompanionAndSlowRuntime({
     log,
   });
   autoHealWatchdog.start();
+  let sleepTimer = null;
+  let updateNotifyBootTimer = null;
+  let updateNotifyInterval = null;
   const prevRuntimeClose = globalThis.__runtimeDbClose;
   globalThis.__runtimeDbClose = () => {
+    clearInterval(slowQueueTimer);
+    if (sleepTimer) { clearInterval(sleepTimer); sleepTimer = null; }
+    if (updateNotifyBootTimer) { clearTimeout(updateNotifyBootTimer); updateNotifyBootTimer = null; }
+    if (updateNotifyInterval) { clearInterval(updateNotifyInterval); updateNotifyInterval = null; }
     try { autoHealWatchdog.stop(); } catch {}
     try { prevRuntimeClose?.(); } catch {}
   };
 
   let lastAutoSleepDay = '';
-  const sleepTimer = setInterval(() => {
+  sleepTimer = setInterval(() => {
     try {
       const memCfg = getCfg().socialV2?.memoryV2 ?? {};
       if (memCfg.enabled === false) return;
@@ -590,9 +597,9 @@ export function createCompanionAndSlowRuntime({
       log(`[updater] 已向主人 QQ 发送${isBeta ? ' Beta' : ''}新版本提醒 (${localVer} -> ${remoteVer || remoteSha})`);
     } catch {}
   }
-  const updateNotifyBootTimer = setTimeout(() => { void checkAndNotifyOwnerUpdate(); }, 35_000);
+  updateNotifyBootTimer = setTimeout(() => { void checkAndNotifyOwnerUpdate(); }, 35_000);
   updateNotifyBootTimer.unref?.();
-  const updateNotifyInterval = setInterval(() => { void checkAndNotifyOwnerUpdate(); }, 4 * 60 * 60 * 1000);
+  updateNotifyInterval = setInterval(() => { void checkAndNotifyOwnerUpdate(); }, 4 * 60 * 60 * 1000);
   updateNotifyInterval.unref?.();
 
   cfgInit.douyin = normalizeDouyinConfig(cfgInit.douyin ?? DEFAULT_DOUYIN_CONFIG);

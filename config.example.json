@@ -1,6 +1,11 @@
 {
   "backend": "agy-cli",
-  "extensions": { "scheduler": { "enabled": false, "allowedExtensions": [] } },
+  "extensions": {
+    "scheduler": {
+      "enabled": false,
+      "allowedExtensions": []
+    }
+  },
   "agy": {
     "backendMode": "auto",
     "performance": {
@@ -161,6 +166,15 @@
     "autoReplyCheckMs": 30000,
     "agentPreset": "qq-chat-v2",
     "provideRecommendations": true,
+    "fastPath": {
+      "enabled": true,
+      "directAtTurbo": true,
+      "punctFastDebounce": true,
+      "adaptiveQuestions": true,
+      "adaptiveMerge": true,
+      "debouncePrewarm": true,
+      "smartMergeCadence": true
+    },
     "privacy": {
       "exposeUserId": false
     },
@@ -252,6 +266,7 @@
       "gapBaseMs": 350,
       "gapPerCharMs": 12,
       "stickerGapMs": 240,
+      "adaptiveShortGap": true,
       "fastReturnAfterFirst": true,
       "recommendedHint": "单条消息不要用空格断句，中文短句用逗号/顿号或直接连写；分条时每条都要读起来完整，不要把同一句话拆到两条里；普通闲聊建议一次 1~2 条，轻快自然不拖沓；不要连续刷屏。"
     },

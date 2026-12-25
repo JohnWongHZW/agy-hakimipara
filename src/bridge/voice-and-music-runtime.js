@@ -192,7 +192,10 @@ export function createVoiceAndMusicRuntime({
     voiceSendTimes.set(scopeKey, bucket);
   }
 
-  async function sendVoiceV2(key, filePath, { guard = false, audit = true, audio = null, signal = null, autoVoiceGuard = null } = {}) {
+  const unsupportedNativeMusicCardUntil = new Map(); // `${peerKey}::${musicPlatform}` -> expiresAtMs
+  const NATIVE_MUSIC_NEG_CACHE_TTL_MS = 10 * 60_000;
+
+  async function sendVoiceV2(key, filePath, { guard = false, audit = true, audio = null, signal = null, autoVoiceGuard = null, skipProcessingWhenUnity = false } = {}) {
     const avGuard = autoVoiceGuard || signal?._autoVoiceGuard || null;
     const assertNotCancelled = () => {
       if (signal?.aborted || avGuard?.cancelled || avGuard?.textFallbackCommitted) {
@@ -203,30 +206,55 @@ export function createVoiceAndMusicRuntime({
     const assertSendAllowed = guard ? captureSendGuard(key, { ai: true }) : null;
     const vc = voiceCfg();
     if (audit) assertOutboundAuditOk(key, `[语音:${path.basename(filePath)}]`);
-    let info;
-    try {
-      info = await inspectAudio(filePath, { maxBytes: vc.maxBytes, maxSeconds: vc.maxSeconds, signal });
-    } catch (error) {
-      if (error?.name === 'AbortError' || error?.code === 'AUTO_VOICE_ABORTED' || error?.code === 'AUTO_VOICE_TIMEOUT') throw error;
-      assertNotCancelled();
-      throw new Error(`音频检查失败：${error?.message ?? error}`);
-    }
-    if (!info.ok) throw new Error(`音频不可发送：${info.error}`);
-    assertNotCancelled();
+    const targetVolume = Number(audio?.volume ?? vc.defaultVolume ?? 1);
+    const wantNormalize = audio?.normalize === true;
+    const canFastBypassFfmpeg = Boolean(
+      skipProcessingWhenUnity
+      && !wantNormalize
+      && (!Number.isFinite(targetVolume) || Math.abs(targetVolume - 1) < 0.01),
+    );
 
+    let info;
     let processed;
-    try {
-      processed = await processAudioVolume(filePath, {
-        volume: audio?.volume ?? vc.defaultVolume,
-        normalize: audio?.normalize === true,
-        loudness: audio?.loudness ?? vc.loudness,
-        ffmpegPath: vc.ffmpegPath,
-        signal,
-      });
-    } catch (error) {
-      if (error?.name === 'AbortError' || error?.code === 'AUTO_VOICE_ABORTED' || error?.code === 'AUTO_VOICE_TIMEOUT') throw error;
+    if (canFastBypassFfmpeg) {
+      const stFast = await fs.promises.stat(filePath);
+      const maxB = Number(vc.maxBytes) > 0 ? Number(vc.maxBytes) : 16 * 1024 * 1024;
+      if (!stFast.isFile() || stFast.size <= 0) throw new Error('音频不可发送：文件为空');
+      if (stFast.size > maxB) throw new Error(`音频不可发送：文件体积超出上限 (${stFast.size} > ${maxB})`);
+      const extClean = path.extname(filePath).replace(/^\./, '').toLowerCase() || 'wav';
+      info = { ok: true, size: stFast.size, duration: null, codec: extClean, warnings: [] };
+      processed = {
+        path: filePath,
+        converted: false,
+        detail: 'fast-unity-bypass',
+        volume: 1,
+        loudness: vc.loudness,
+        mode: 'passthrough',
+      };
+    } else {
+      try {
+        info = await inspectAudio(filePath, { maxBytes: vc.maxBytes, maxSeconds: vc.maxSeconds, signal });
+      } catch (error) {
+        if (error?.name === 'AbortError' || error?.code === 'AUTO_VOICE_ABORTED' || error?.code === 'AUTO_VOICE_TIMEOUT') throw error;
+        assertNotCancelled();
+        throw new Error(`音频检查失败：${error?.message ?? error}`);
+      }
+      if (!info.ok) throw new Error(`音频不可发送：${info.error}`);
       assertNotCancelled();
-      throw new Error(`音量处理失败：${error?.message ?? error}`);
+
+      try {
+        processed = await processAudioVolume(filePath, {
+          volume: audio?.volume ?? vc.defaultVolume,
+          normalize: wantNormalize,
+          loudness: audio?.loudness ?? vc.loudness,
+          ffmpegPath: vc.ffmpegPath,
+          signal,
+        });
+      } catch (error) {
+        if (error?.name === 'AbortError' || error?.code === 'AUTO_VOICE_ABORTED' || error?.code === 'AUTO_VOICE_TIMEOUT') throw error;
+        assertNotCancelled();
+        throw new Error(`音量处理失败：${error?.message ?? error}`);
+      }
     }
     const sendPath = processed.path;
     try {
@@ -320,13 +348,15 @@ export function createVoiceAndMusicRuntime({
         const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
         const baseParam = kind === 'private' ? { user_id: Number(id) } : { group_id: Number(id) };
         let cardData = null;
-        const runCardAttempt = async (segData) => {
+        const runCardAttempt = async (segData, { skipPreDelay = false } = {}) => {
           let resResolve;
           let resReject;
           const p = new Promise((resolve, reject) => { resResolve = resolve; resReject = reject; });
           const chain = sendChainFor(key).then(async () => {
             try {
-              await sleep(randInt(450, 1100));
+              if (!skipPreDelay) {
+                await sleep(randInt(250, 650));
+              }
               assertSendAllowed();
               const resp = await getBotForKey(key).call(action, { ...baseParam, message: [{ type: 'music', data: segData }] }, { timeoutMs: 18000 });
               resResolve(resp);
@@ -338,15 +368,24 @@ export function createVoiceAndMusicRuntime({
           return p;
         };
 
-        if (chatPlat === 'qq' && song.songId && /^\d+$/.test(String(song.songId))) {
+        const peerIdTag = String(activeBot?.peerId || chatPlat || 'qq');
+        const negKey = `${peerIdTag}::${song.platform}`;
+        const negUntil = Number(unsupportedNativeMusicCardUntil.get(negKey) || 0);
+        const skipNativeByNegCache = negUntil > Date.now();
+        let attemptedNative = false;
+
+        if (!skipNativeByNegCache && chatPlat === 'qq' && song.songId && /^\d+$/.test(String(song.songId))) {
+          attemptedNative = true;
           try {
             cardData = await runCardAttempt({
               type: song.platform === 'qq' ? 'qq' : '163',
               id: String(song.songId),
             });
+            unsupportedNativeMusicCardUntil.delete(negKey);
             deliveryMode = `native_${song.platform}_card`;
           } catch (nativeErr) {
-            log(`[music] ${key} 原生 ${song.platform} 音乐卡片签名未就绪，尝试自定义音乐卡: ${nativeErr?.message ?? nativeErr}`);
+            unsupportedNativeMusicCardUntil.set(negKey, Date.now() + NATIVE_MUSIC_NEG_CACHE_TTL_MS);
+            log(`[music] ${key} 原生 ${song.platform} 音乐卡片签名未就绪（已缓存 10 分钟快速降级），切换自定义音乐卡: ${nativeErr?.message ?? nativeErr}`);
           }
         }
         if (!cardData) {
@@ -358,7 +397,7 @@ export function createVoiceAndMusicRuntime({
               title: song.title,
               content: song.artists,
               ...(song.coverUrl ? { image: song.coverUrl } : {}),
-            });
+            }, { skipPreDelay: attemptedNative });
             deliveryMode = isWhaleWx ? 'whale_music_card' : 'custom_music_card';
           } catch (customErr) {
             log(`[music] ${key} 自定义音乐卡发送受限，自动降级为链接图文消息: ${customErr?.message ?? customErr}`);

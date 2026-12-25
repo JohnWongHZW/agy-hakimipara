@@ -741,7 +741,7 @@ export function createWakeSchedulerRuntime({
       || Number(wake.messageMergeWaitMs ?? DEFAULT_MESSAGE_MERGE_WAIT_MS) !== DEFAULT_MESSAGE_MERGE_WAIT_MS
       || Number(wake.messageMergeMaxWaitMs ?? DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS) !== DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS) return false;
     const { msg, text } = direct;
-    if (!/^qq:group:\d+$/.test(key) || !msg || !msg.messageId || msg.isSelf || msg.recalled || msg.quoteTargetIsSelf
+    if (!/^(?:qq|wechat):group:\d+$/.test(key) || !msg || !msg.messageId || msg.isSelf || msg.recalled || msg.quoteTargetIsSelf
       || msg.hasMedia || msg.hasForward || msg.media?.length || msg.forwardIds?.length
       || st.unread?.length !== 1 || st.unread[0] !== msg || st.recentMessages?.at(-1) !== msg || st.lastUnreadSeq !== msg.seq
       || !(msg.receivedAt > 0 && msg.receivedAt <= Date.now()) || text.length > 120 || /[\r\n@]|^[/.。]/u.test(text)
@@ -801,7 +801,7 @@ export function createWakeSchedulerRuntime({
     }
     if (typeof prewarmWakeInputs === 'function' && cfg.socialV2?.fastPath?.enabled !== false
       && cfg.socialV2?.fastPath?.debouncePrewarm !== false
-      && cleanDelay >= 45 && /^(?:private|atMention|nameMention|direct)(?:[:@]|$)/.test(fallbackReason)) {
+      && cleanDelay >= 45 && /^(?:private|atMention|nameMention|direct|poke|question|speaker|keyword|anyMessage)(?:[:@]|$)/.test(fallbackReason)) {
       const timer = st.pendingWakeTimer;
       const prewarmLeadDelay = cleanDelay <= 620 ? 15 : Math.max(45, cleanDelay - 500);
       setTimeout(() => {

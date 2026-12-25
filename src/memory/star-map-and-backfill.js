@@ -480,7 +480,7 @@ export function runBackfillFromSocialV2(ctx, conversations) {
     let eventsAdded = 0;
     let factsAdded = 0;
 
-    db.exec('BEGIN');
+    db.exec('BEGIN IMMEDIATE');
     try {
       for (const [rawKey, st] of entries) {
         if (!st || typeof st !== 'object') continue;

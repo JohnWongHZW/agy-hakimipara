@@ -1,3 +1,4 @@
+import { createExtensionVoiceDeliveryTicket } from './routes/route-guards.js';
 /**
  * 统一热插拔扩展加载器 (src/extensions-loader.js)
  *
@@ -1008,6 +1009,28 @@ export function createExtensionManager({
     }
   }
 
+
+  function attachVoiceDeliveryOffer(ctxObj, extLabel = 'ext') {
+    if (!ctxObj || typeof ctxObj !== 'object' || ctxObj.voiceDelivery) return ctxObj;
+    const sk = String(ctxObj.sessionKey || '').trim();
+    if (!sk || /^wechat:/i.test(sk)) return ctxObj;
+    try {
+      const liveCfg = typeof getCfg === 'function' ? getCfg() : null;
+      const livePort = Number(liveCfg?.consolePort || liveCfg?.port) || 3847;
+      const issued = createExtensionVoiceDeliveryTicket({ sessionKey: sk, extensionId: extLabel });
+      return {
+        ...ctxObj,
+        voiceDelivery: {
+          callbackUrl: `http://127.0.0.1:${livePort}/api/socialV2/ext-deliver-voice`,
+          deliveryTicket: issued.ticket,
+          expiresAt: issued.expiresAt,
+        },
+      };
+    } catch {
+      return ctxObj;
+    }
+  }
+
   function runCommand(text, ctx = {}, { replySource, admitEpoch, extensionId = '' } = {}) {
     subscriptions.reset(admitEpoch != null ? { admitEpoch } : undefined);
     return trackWait('command', () => dispatchCommand(text, ctx, replySource, extensionId));
@@ -1030,7 +1053,7 @@ export function createExtensionManager({
 
     const selected = cleanTargetId ? new Set([cleanTargetId]) : null;
     const menuCatalog = hasMatchingMenuConsumer('commands', cmdToken, selected) ? getMenuCatalog() : null;
-    ctx = { ...ctx, verifiedOwnerInput: verifiedOwnerInput(ctx, replySource) };
+    ctx = attachVoiceDeliveryOffer({ ...ctx, verifiedOwnerInput: verifiedOwnerInput(ctx, replySource) }, cleanTargetId || 'cmd');
 
     if (useSandbox) {
       try {
@@ -1120,19 +1143,42 @@ export function createExtensionManager({
     );
   }
 
-  function runHook(hookName, ctx = {}, { tickAllowlist = [], onlyPluginIds = null, heartSnapshot = null, heartOnly = false, replySource, admitEpoch } = {}) {
+  function observeIncomingMessage(ctx = {}, { replySource, admitEpoch } = {}) {
+    subscriptions.incoming(ctx, replySource, { admitEpoch });
+    return trackWait('onMessage', async () => {
+      await servingBarrier;
+      enqueueObservations(ctx);
+    });
+  }
+
+  function runHook(hookName, ctx = {}, {
+    tickAllowlist = [],
+    onlyPluginIds = null,
+    excludePluginIds = null,
+    skipObservers = false,
+    skipIncomingSubscription = false,
+    heartSnapshot = null,
+    heartOnly = false,
+    replySource,
+    admitEpoch,
+  } = {}) {
     // Never allow broadcast, including when called manually without a ticket.
     if (hookName === 'onReplyDelivered') return Promise.resolve({});
-    if (hookName === 'onMessage') subscriptions.incoming(ctx, replySource, { admitEpoch });
+    if (hookName === 'onMessage' && !skipIncomingSubscription) subscriptions.incoming(ctx, replySource, { admitEpoch });
     const offer = hookName === 'onBeforeWake' ? subscriptions.wake(ctx, replySource) : null;
-    const selected = Array.isArray(onlyPluginIds) && onlyPluginIds.length > 0
+    let selected = Array.isArray(onlyPluginIds) && onlyPluginIds.length > 0
       ? new Set(onlyPluginIds)
       : (hookName === 'onTick' ? new Set(tickAllowlist) : (hookName === 'onBeforeWake' && heartOnly ? new Set(['hakimi-heart']) : null));
+    if (Array.isArray(excludePluginIds) && excludePluginIds.length > 0) {
+      const excluded = new Set(excludePluginIds);
+      const base = selected ? [...selected] : [...registry.keys()];
+      selected = new Set(base.filter((id) => !excluded.has(id)));
+    }
     const dispatch = async () => {
       await servingBarrier;
-      if (hookName === 'onMessage') enqueueObservations(ctx);
+      if (hookName === 'onMessage' && !skipObservers) enqueueObservations(ctx);
       if (hookName !== 'onBeforeWake') return dispatchHook(hookName, ctx, selected, null);
-      const result = await dispatchHook(hookName, { ...ctx, replyDeliveryAvailable: !!offer },
+      const result = await dispatchHook(hookName, attachVoiceDeliveryOffer({ ...ctx, replyDeliveryAvailable: !!offer }, 'wake_hook'),
         selected, ctx.isOwnerSession === true ? heartSnapshot : null, offer?.request);
       const deliver = offer?.deliver;
       if (deliver && !result.skip && !result.blocked) result.replyDelivery = deliver;
@@ -1202,6 +1248,7 @@ export function createExtensionManager({
     getSetupGuide,
     testCommand,
     runCommand,
+    observeIncomingMessage,
     runHook,
     canRunTick(id) {
       const rec = registry.get(id);

@@ -765,8 +765,9 @@ async function attemptViaSystemProxy(url, proxyUrl, limit, binary, headerBudgetM
     });
 
     try {
-      const headers = { ...buildSafeRequestHeaders(url, binary), connection: 'close' };
+      const baseHeaders = buildSafeRequestHeaders(url, binary);
       if (url.protocol === 'https:') {
+        const headers = { ...baseHeaders, connection: 'close' };
         tlsSocket = tls.connect({
           socket: tunnelSocket,
           host: hostname,
@@ -783,6 +784,7 @@ async function attemptViaSystemProxy(url, proxyUrl, limit, binary, headerBudgetM
           createConnection: () => tlsSocket,
         }, onResponse);
       } else {
+        const headers = { ...baseHeaders, connection: 'keep-alive' };
         if (proxyParsed.username || proxyParsed.password) {
           const auth = Buffer.from(
             `${decodeURIComponent(proxyParsed.username || '')}:${decodeURIComponent(proxyParsed.password || '')}`,
@@ -790,14 +792,21 @@ async function attemptViaSystemProxy(url, proxyUrl, limit, binary, headerBudgetM
           ).toString('base64');
           headers['proxy-authorization'] = `Basic ${auth}`;
         }
-        const proxyMod = proxyParsed.protocol === 'https:' ? https : http;
+        const isHttpsProxy = proxyParsed.protocol === 'https:';
+        const proxyMod = isHttpsProxy ? https : http;
+        if (!globalThis.__hakimiSafeProxyAgents) {
+          globalThis.__hakimiSafeProxyAgents = {
+            http: new http.Agent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 15_000 }),
+            https: new https.Agent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 15_000 }),
+          };
+        }
         req = proxyMod.request({
           host: proxyParsed.hostname.replace(/^\[|\]$/g, ''),
-          port: Number(proxyParsed.port) || (proxyParsed.protocol === 'https:' ? 443 : 80),
+          port: Number(proxyParsed.port) || (isHttpsProxy ? 443 : 80),
           path: url.toString(),
           method: 'GET',
           headers,
-          agent: false,
+          agent: isHttpsProxy ? globalThis.__hakimiSafeProxyAgents.https : globalThis.__hakimiSafeProxyAgents.http,
         }, onResponse);
       }
       req.on('error', (error) => fail(error, true));

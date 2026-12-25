@@ -1098,8 +1098,8 @@ export function buildMcpConsoleHtml() {
   });
 })();`;
 
-  const sdk = '<script>if(!window.__MCP_EXT_APPS__){' + extAppsIife + '}</script>';
-  const adapter = '<script>' + compactJsPreservingTemplates(adapterScript) + '</script>';
+  const sdk = '<script>if(!window.__MCP_EXT_APPS__){' + String(extAppsIife).replace(/<\/script/gi, '<\\/script') + '}</script>';
+  const adapter = '<script>' + compactJsPreservingTemplates(adapterScript).replace(/<\/script/gi, '<\\/script') + '</script>';
   let outHtml = inlineConsoleStyles(compactHtmlPreservingBlocks(rawHtml))
     .replace('<head>', () => '<head>' + sdk + adapter);
   // 将连续的 /views/*.js 合并包裹进单个经典 IIFE 作用域，避免 document.open/write 原地热重载时复用的 Window 全局词法环境报顶层 let/const 重复声明 SyntaxError。
@@ -1386,8 +1386,14 @@ async function openExternalBrowserConsole({ clientHandlesOpen = false } = {}) {
 
 let uiHashStatSig = '';
 let uiHashCachedVal = '';
+let uiHashLastCheckedAt = 0;
+const UI_HASH_STAT_TTL_MS = 1500;
 
-export function getConsoleUiHash() {
+export function getConsoleUiHash({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && uiHashCachedVal && (now - uiHashLastCheckedAt) < UI_HASH_STAT_TTL_MS) {
+    return uiHashCachedVal;
+  }
   try {
     const trackedFiles = [path.join(CODE_ROOT, 'public', 'console.html')];
     const mcpAppPath = path.join(CODE_ROOT, 'src', 'mcp-console-app.js');
@@ -1416,6 +1422,7 @@ export function getConsoleUiHash() {
       sigParts.push(`${fp}:${st.mtimeMs}:${st.size}`);
     }
     const nextSig = sigParts.join('|');
+    uiHashLastCheckedAt = now;
     if (uiHashCachedVal && nextSig === uiHashStatSig) {
       return uiHashCachedVal;
     }

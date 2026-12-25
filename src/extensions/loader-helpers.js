@@ -17,12 +17,36 @@ import {
   normalizeMenuCommands,
   normalizeMenuGroup,
 } from './menu-metadata.js';
+import {
+  ALLOWED_HOOK_NAMES,
+  VALID_SETTING_TYPES,
+  SNAPSHOT_DIR_NAME,
+  MARKET_SOURCE_FILE,
+  isPlainObject,
+  normalizeSettingOptions,
+  normalizeSettingField,
+  inferSettingsFromDefaultConfig,
+  normalizeActionDefs,
+  extractAllowedExtensionHooks,
+  collectExtFiles as collectExtFilesShared,
+  computeDirStamp as computeDirStampShared,
+  copyDirSnapshot as copyDirSnapshotShared,
+  prepareDirectoryEntrySnapshot as prepareDirectoryEntrySnapshotShared,
+} from './manifest-utils.js';
 
-export const VALID_SETTING_TYPES = new Set(['boolean', 'text', 'password', 'number', 'textarea', 'select']);
+export {
+  ALLOWED_HOOK_NAMES,
+  VALID_SETTING_TYPES,
+  SNAPSHOT_DIR_NAME,
+  MARKET_SOURCE_FILE,
+  isPlainObject,
+  normalizeSettingOptions,
+  normalizeSettingField,
+  inferSettingsFromDefaultConfig,
+  normalizeActionDefs,
+};
 export const EXT_ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
-export const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.hakimi-cache', '.trash']);
-export const SNAPSHOT_DIR_NAME = '.hakimi-cache';
-export const MARKET_SOURCE_FILE = '.hakimi-source.json';
+export const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.hakimi-cache', '.hakimi-downloads', '.trash']);
 export const MAX_HOOK_EXTRA_PROMPT_CHARS = 500;
 export const MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS = 1200;
 
@@ -31,10 +55,6 @@ export function sanitizeHookExtraPrompt(raw) {
   const cleaned = raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim();
   if (!cleaned) return '';
   return cleaned.slice(0, MAX_HOOK_EXTRA_PROMPT_CHARS);
-}
-
-export function isPlainObject(v) {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
 
 export function withTimeout(promise, ms, label) {
@@ -50,100 +70,6 @@ export function withTimeout(promise, ms, label) {
   });
 }
 
-export function normalizeSettingOptions(rawOpts) {
-  if (!Array.isArray(rawOpts)) return [];
-  const out = [];
-  for (const item of rawOpts.slice(0, 50)) {
-    if (typeof item === 'string' || typeof item === 'number') {
-      const val = String(item);
-      out.push({ label: val, value: val });
-    } else if (isPlainObject(item) && item.value !== undefined) {
-      const val = String(item.value);
-      out.push({ label: String(item.label ?? val).slice(0, 60), value: val });
-    }
-  }
-  return out;
-}
-
-export function normalizeSettingField(raw) {
-  if (!isPlainObject(raw)) return null;
-  const key = String(raw.key || '').trim().replace(/[^\w.-]/g, '').slice(0, 64);
-  if (!key) return null;
-  let type = String(raw.type || '').trim().toLowerCase();
-  if (!VALID_SETTING_TYPES.has(type)) {
-    if (typeof raw.default === 'boolean') type = 'boolean';
-    else if (typeof raw.default === 'number') type = 'number';
-    else if (Array.isArray(raw.options) && raw.options.length > 0) type = 'select';
-    else type = 'text';
-  }
-  const secret = raw.secret === true || type === 'password';
-  let defVal = raw.default;
-  if (type === 'boolean') defVal = Boolean(defVal);
-  else if (type === 'number') defVal = Number.isFinite(Number(defVal)) ? Number(defVal) : 0;
-  else defVal = defVal !== undefined && defVal !== null ? String(defVal) : '';
-
-  const out = {
-    key,
-    label: String(raw.label || key).trim().slice(0, 60),
-    type,
-    secret,
-    default: defVal,
-    description: String(raw.description || '').trim().slice(0, 200),
-    placeholder: String(raw.placeholder || '').trim().slice(0, 120),
-  };
-  if (type === 'number') {
-    if (Number.isFinite(Number(raw.min))) out.min = Number(raw.min);
-    if (Number.isFinite(Number(raw.max))) out.max = Number(raw.max);
-    if (Number.isFinite(Number(raw.step)) && Number(raw.step) > 0) out.step = Number(raw.step);
-  }
-  if (type === 'select') {
-    out.options = normalizeSettingOptions(raw.options);
-  }
-  return out;
-}
-
-export function inferSettingsFromDefaultConfig(defaultCfg) {
-  if (!isPlainObject(defaultCfg)) return [];
-  const inferred = [];
-  for (const [rawK, rawV] of Object.entries(defaultCfg).slice(0, 40)) {
-    const key = String(rawK || '').trim().replace(/[^\w.-]/g, '').slice(0, 64);
-    if (!key) continue;
-    let type = 'text';
-    if (typeof rawV === 'boolean') type = 'boolean';
-    else if (typeof rawV === 'number') type = 'number';
-    else if (/(?:key|secret|token|password|cookie)/i.test(key)) type = 'password';
-    else if (typeof rawV === 'string' && rawV.includes('\n')) type = 'textarea';
-    else if (typeof rawV !== 'string') continue;
-    inferred.push(normalizeSettingField({ key, label: key, type, default: rawV }));
-  }
-  return inferred.filter(Boolean);
-}
-
-export function normalizeActionDefs(rawActions) {
-  const out = {};
-  if (!isPlainObject(rawActions)) return out;
-  for (const [rawId, rawSpec] of Object.entries(rawActions).slice(0, 20)) {
-    const id = String(rawId || '').trim().replace(/[^\w.-]/g, '').slice(0, 48);
-    if (!id) continue;
-    if (typeof rawSpec === 'function') {
-      out[id] = { id, label: id, description: '', run: rawSpec };
-    } else if (isPlainObject(rawSpec) && typeof rawSpec.run === 'function') {
-      const rawTimeout = Number(rawSpec.timeoutMs);
-      const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
-        ? Math.max(3000, Math.min(180_000, Math.round(rawTimeout)))
-        : undefined;
-      out[id] = {
-        id,
-        label: String(rawSpec.label || id).trim().slice(0, 48),
-        description: String(rawSpec.description || '').trim().slice(0, 160),
-        hidden: Boolean(rawSpec.hidden),
-        ...(timeoutMs ? { timeoutMs } : {}),
-        run: rawSpec.run,
-      };
-    }
-  }
-  return out;
-}
 
 export function sanitizeHttpUrl(rawUrl) {
   const s = String(rawUrl || '').trim().slice(0, 500);
@@ -310,18 +236,8 @@ export function normalizeExtensionDef(rawMod, fileName, manifest = null) {
     }
   }
 
-  const hooks = {};
   const rawHooks = def.hooks && typeof def.hooks === 'object' ? def.hooks : def;
-  for (const hookName of ['onMessage', 'onBeforeWake', 'onAfterReply', 'onReplyDelivered', 'onTick']) {
-    if (typeof rawHooks?.[hookName] === 'function') {
-      hooks[hookName] = rawHooks[hookName];
-    }
-  }
-
-  if (def.observeMessages === true && hooks.onMessage) {
-    hooks.onMessageObserved = hooks.onMessage;
-    delete hooks.onMessage;
-  }
+  const hooks = extractAllowedExtensionHooks(def);
   const onConfigChange = typeof rawHooks?.onConfigChange === 'function'
     ? rawHooks.onConfigChange
     : (typeof def.onConfigChange === 'function' ? def.onConfigChange : null);

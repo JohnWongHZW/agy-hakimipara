@@ -13,6 +13,8 @@ import {
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
+
+const EDGE_TTS_KEEPALIVE_AGENT = new https.Agent({ keepAlive: true, maxSockets: 8, keepAliveMsecs: 15_000 });
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -816,6 +818,7 @@ function runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs = 15000, signal = n
     const reqPath = `/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=${EDGE_TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${gec}&Sec-MS-GEC-Version=${EDGE_SEC_MS_GEC_VERSION}&ConnectionId=${connId}`;
 
     const req = https.request({
+      agent: EDGE_TTS_KEEPALIVE_AGENT,
       hostname: 'speech.platform.bing.com',
       port: 443,
       path: reqPath,

@@ -167,8 +167,12 @@ export async function callOneBotApi({
     method: 'POST',
     headers,
     body: JSON.stringify(body),
+    redirect: 'manual',
     signal: AbortSignal.timeout(timeoutMs),
   });
+  if (resp.status >= 300 && resp.status < 400) {
+    throw new Error(`OneBot 接口拒绝重定向响应 (HTTP ${resp.status})`);
+  }
   const text = await resp.text();
   let parsed = null;
   try { parsed = JSON.parse(text); } catch {}

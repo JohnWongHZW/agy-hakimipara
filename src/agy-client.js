@@ -796,13 +796,19 @@ export class AgyApiClient {
         void active.cancelClientLs().catch(() => {});
       }
       if (active.donePromise) {
+        let stopTimer = null;
         try {
           await Promise.race([
             active.donePromise,
-            new Promise((resolve) => setTimeout(resolve, 3500)),
+            new Promise((resolve) => {
+              stopTimer = setTimeout(resolve, 3500);
+              stopTimer.unref?.();
+            }),
           ]);
         } catch {
           // ignore
+        } finally {
+          if (stopTimer) clearTimeout(stopTimer);
         }
       }
     } else {
@@ -813,8 +819,17 @@ export class AgyApiClient {
     return { removed, stopped };
   }
 
-  _killProcess(child) {
-    if (!child || child.killed) return;
+  _killProcess(child, { force = false } = {}) {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    if (force || child._hakimiSigtermSent) {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    child._hakimiSigtermSent = true;
     try {
       child.kill('SIGTERM');
     } catch {

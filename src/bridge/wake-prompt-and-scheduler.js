@@ -1,3 +1,5 @@
+import { createExtensionVoiceDeliveryTicket } from '../routes/route-guards.js';
+import { notifySessionUnreadAdvancement } from '../routes/http-abort-and-error-helpers.js';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { rememberIncomingRef } from './group-member-reply-resolver.js';
@@ -135,6 +137,7 @@ export function createWakePromptAndScheduler(deps) {
       rememberIncomingRef(key, msg);
     }
     st.lastUnreadSeq = msg.seq;
+    notifySessionUnreadAdvancement(st);
     st.lastIncomingAt = Date.now();
     if (checkOwnerChat(key)) {
       onOwnerPrivateIncomingV2(key, st, plainContent || textContent);
@@ -1147,9 +1150,22 @@ export function createWakePromptAndScheduler(deps) {
       }
       const replySource = !retry && ownerWake && !ownerContext?.isTargetKey?.(key)
         ? ownerReplySource(key, st, isOwnerQqSessionKey?.(key)) : null;
+      const livePort = Number(cfg?.consolePort || cfg?.port) || 3847;
+      let voiceDelivery = null;
+      if (key && !/^wechat:/i.test(String(key))) {
+        try {
+          const issued = createExtensionVoiceDeliveryTicket({ sessionKey: key, extensionId: 'wake_hook' });
+          voiceDelivery = {
+            callbackUrl: `http://127.0.0.1:${livePort}/api/socialV2/ext-deliver-voice`,
+            deliveryTicket: issued.ticket,
+            expiresAt: issued.expiresAt,
+          };
+        } catch {}
+      }
       const wakeHook = await extensionManager.runHook('onBeforeWake', {
         sessionKey: key, reason, unreadCount: Array.isArray(st.unread) ? st.unread.length : 0,
         isOwnerSession: ownerWake, recentUserText,
+        ...(voiceDelivery ? { voiceDelivery } : {}),
       }, { heartSnapshot, replySource });
       if (replySource && typeof wakeHook?.replyDelivery === 'function') {
         replyDelivery = { source: replySource, deliver: wakeHook.replyDelivery };

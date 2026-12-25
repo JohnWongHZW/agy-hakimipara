@@ -64,24 +64,89 @@ export function resolveGeminiRootDirs(homeDir = os.homedir(), opts = {}) {
 const RESOLVED_TRANSCRIPT_PATHS = new Map(); // `${homeDir}::${conversationId}` -> absFullFilePath
 export const UNSUPPORTED_CONV_SERVICE_ADDRS = new Set(); // endpoint.address without ConversationService
 export const TRAJECTORY_BASELINE_CACHE = new Map(); // `${endpoint.address}::${convId}` -> { rawLen, updatedAt }
-export const TRAJECTORY_BASELINE_TTL_MS = 30 * 60_000;
+export const PERSISTED_CONV_BASELINE_CACHE = new Map(); // convId -> { rawLen, updatedAt }
+export const TRAJECTORY_BASELINE_TTL_MS = 6 * 60 * 60_000;
+
+export function lookupCachedTrajectoryBaseline(address, convId, nowMs = Date.now()) {
+  if (!convId) return 0;
+  if (address) {
+    const hit = TRAJECTORY_BASELINE_CACHE.get(`${address}::${convId}`);
+    if (hit && hit.rawLen > 0 && (nowMs - (Number(hit.updatedAt) || 0)) < TRAJECTORY_BASELINE_TTL_MS) {
+      return hit.rawLen;
+    }
+  }
+  const byConv = PERSISTED_CONV_BASELINE_CACHE.get(String(convId));
+  if (byConv && byConv.rawLen > 0 && (nowMs - (Number(byConv.updatedAt) || 0)) < TRAJECTORY_BASELINE_TTL_MS) {
+    return byConv.rawLen;
+  }
+  return 0;
+}
+
+export function hydrateTrajectoryBaselinesFromDisk(stateDir) {
+  if (!stateDir) return;
+  try {
+    const f = path.join(stateDir, 'client-ls-traj-baselines.json');
+    if (!fs.existsSync(f)) return;
+    const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
+    const now = Date.now();
+    for (const [cid, entry] of Object.entries(parsed?.items || {})) {
+      if (cid && Number(entry?.rawLen) > 0 && (now - (Number(entry?.updatedAt) || 0)) < TRAJECTORY_BASELINE_TTL_MS) {
+        PERSISTED_CONV_BASELINE_CACHE.set(cid, { rawLen: Number(entry.rawLen), updatedAt: Number(entry.updatedAt) });
+      }
+    }
+  } catch {}
+}
+
+let baselineFlushTimer = null;
+let lastBaselineStateDir = '';
+export function bindTrajectoryBaselineStateDir(stateDir) {
+  if (!stateDir || stateDir === lastBaselineStateDir) return;
+  lastBaselineStateDir = stateDir;
+  hydrateTrajectoryBaselinesFromDisk(stateDir);
+}
+
+function scheduleFlushTrajectoryBaselines() {
+  if (!lastBaselineStateDir || baselineFlushTimer) return;
+  baselineFlushTimer = setTimeout(() => {
+    baselineFlushTimer = null;
+    try {
+      fs.mkdirSync(lastBaselineStateDir, { recursive: true });
+      const items = Object.fromEntries([...PERSISTED_CONV_BASELINE_CACHE.entries()].slice(-128));
+      const dst = path.join(lastBaselineStateDir, 'client-ls-traj-baselines.json');
+      const tmp = `${dst}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ items }), 'utf8');
+      fs.renameSync(tmp, dst);
+    } catch {}
+  }, 250);
+  baselineFlushTimer.unref?.();
+}
 
 export function rememberTrajectoryBaseline(address, convId, rawLen) {
   if (!address || !convId || !(rawLen > 0)) return;
+  const now = Date.now();
   const key = `${address}::${convId}`;
   TRAJECTORY_BASELINE_CACHE.delete(key);
   TRAJECTORY_BASELINE_CACHE.set(key, {
     rawLen,
-    updatedAt: Date.now(),
+    updatedAt: now,
   });
-  while (TRAJECTORY_BASELINE_CACHE.size > 96) {
+  PERSISTED_CONV_BASELINE_CACHE.delete(convId);
+  PERSISTED_CONV_BASELINE_CACHE.set(convId, { rawLen, updatedAt: now });
+  while (TRAJECTORY_BASELINE_CACHE.size > 128) {
     const oldestKey = TRAJECTORY_BASELINE_CACHE.keys().next().value;
     if (!oldestKey) break;
     TRAJECTORY_BASELINE_CACHE.delete(oldestKey);
   }
+  while (PERSISTED_CONV_BASELINE_CACHE.size > 128) {
+    const oldestCid = PERSISTED_CONV_BASELINE_CACHE.keys().next().value;
+    if (!oldestCid) break;
+    PERSISTED_CONV_BASELINE_CACHE.delete(oldestCid);
+  }
+  scheduleFlushTrajectoryBaselines();
 }
 
 export function forgetTrajectoryBaseline(address, convId) {
+  if (convId) PERSISTED_CONV_BASELINE_CACHE.delete(String(convId));
   if (!address || !convId) return;
   TRAJECTORY_BASELINE_CACHE.delete(`${address}::${convId}`);
 }

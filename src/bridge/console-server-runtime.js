@@ -1,3 +1,4 @@
+import { verifyExtensionVoiceDeliveryTicket } from '../routes/route-guards.js';
 import { classifyExternalSessionRequest } from './external-session-authorization.js';
 import { createDomainContextFacade } from './domain-context-facade.js';
 import { createRoleCoCreateLlmRunner } from '../role-cocreate-and-share.js';
@@ -1555,7 +1556,12 @@ export function startConsoleServerRuntime(deps) {
       sendJson({ ok: false, error: '当前不允许通过备用模型回复 B 站私信' }, 403);
       return;
     }
-    if (consoleToken && !tokenMatches && !externalSessionAuth) {
+    const extVoiceTicketAuth = isLoopback
+      && req.method === 'POST'
+      && url.pathname === '/api/socialV2/ext-deliver-voice'
+      && Boolean(req.headers['x-ext-delivery-ticket'])
+      && verifyExtensionVoiceDeliveryTicket(String(req.headers['x-ext-delivery-ticket']), { consume: false }).ok;
+    if (consoleToken && !tokenMatches && !externalSessionAuth && !extVoiceTicketAuth) {
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/pet' || url.pathname === '/pet.html')) {
         res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
         res.end(renderConsoleAuthHtml(suppliedToken));
@@ -1613,11 +1619,11 @@ export function startConsoleServerRuntime(deps) {
         sendJson({ ok: false, error: 'agent token 不能为空' }, 403);
         return;
       }
-      if (!closedAgentMedia && !biliSharedMemPass && socialV2.paused && req.headers['x-agent-token'] && (url.pathname.startsWith('/api/socialV2/') || url.pathname.startsWith('/api/send/') || url.pathname.startsWith('/api/images/') || url.pathname === '/api/music/agent/share')) {
+      if (!closedAgentMedia && !biliSharedMemPass && socialV2.paused && req.headers['x-agent-token'] && (url.pathname.startsWith('/api/socialV2/') || url.pathname.startsWith('/api/send/') || url.pathname.startsWith('/api/images/') || (url.pathname.startsWith('/api/music/agent/') || url.pathname.startsWith('/api/ncm/agent/')))) {
         sendJson({ ok: false, error: 'AI 已暂停，当前不允许执行 v2 工具' }, 403);
         return;
       }
-      if (!closedAgentMedia && !biliSharedMemPass && cfg.socialV2?.enabled === false && req.headers['x-agent-token'] && (url.pathname.startsWith('/api/socialV2/') || url.pathname.startsWith('/api/send/') || url.pathname.startsWith('/api/images/') || url.pathname === '/api/music/agent/share')) {
+      if (!closedAgentMedia && !biliSharedMemPass && cfg.socialV2?.enabled === false && req.headers['x-agent-token'] && (url.pathname.startsWith('/api/socialV2/') || url.pathname.startsWith('/api/send/') || url.pathname.startsWith('/api/images/') || (url.pathname.startsWith('/api/music/agent/') || url.pathname.startsWith('/api/ncm/agent/')))) {
         sendJson({ ok: false, error: '二代模式已关闭，当前不允许执行 v2 工具' }, 403);
         return;
       }

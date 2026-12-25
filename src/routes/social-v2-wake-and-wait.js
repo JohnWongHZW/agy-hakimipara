@@ -1598,11 +1598,15 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       if (firstWake) st.bootstrapSent = true;
       const effectiveReason = firstWake ? 'bootstrap' : reason;
       ctx.saveSocialV2State();
-      // 和其它唤醒入口保持一致：sendWakePromptV2 是异步的，这里不 await（不能让 HTTP 回复
-      // 等一个可能卡几十秒的模型回合），但必须挂 catch。裸调用一旦 reject 就是
-      // unhandledRejection：Node 会打警告甚至按配置退出进程，而 HTTP 那边已经回了 {ok:true}，
-      // 表面上"唤醒成功"，实际上谁也不知道它失败了。
-      void ctx.sendWakePromptV2(resolvedKey, effectiveReason).catch((error) => ctx.log(`[reserved2] 手动唤醒异常 ${resolvedKey}:`, error?.message ?? error));
+      void Promise.resolve()
+        .then(() => ctx.sendWakePromptV2(resolvedKey, effectiveReason))
+        .catch((error) => {
+          if (firstWake && st.bootstrapSent === true && !(Number(st.wakeConfig?.lastWakeAt) > 0)) {
+            st.bootstrapSent = false;
+            try { ctx.saveSocialV2State(); } catch {}
+          }
+          ctx.log(`[reserved2] 手动唤醒异常 ${resolvedKey}:`, error?.message ?? error);
+        });
       ctx.log(`控制台：手动唤醒 ${resolvedKey}（${effectiveReason}${firstWake && reason !== effectiveReason ? `，首次唤醒，请求原因 ${reason} 已升级为 bootstrap` : ''}）`);
       sendJson({ ok: true, key: resolvedKey, reason: effectiveReason, requestedReason: reason, firstWake });
       return true;

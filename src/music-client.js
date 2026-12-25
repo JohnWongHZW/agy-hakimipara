@@ -1076,14 +1076,36 @@ export function createMusicClient({
         : '当前未能拉取到该曲目的音频流，请依据完整歌词、专辑信息与热评交流。',
     };
 
-    if (downloaded) {
-      const prep = await prepareNativeAudioFile({
-        buffer: downloaded.buffer,
-        cacheDir: mediaCacheDir,
-        startSec: desiredStartSec,
-        maxSeconds: cleanClipSec,
-        maxBytes: MAX_NATIVE_CLIP_BYTES,
-      });
+    const coverPromise = (includeCover && song.coverUrl)
+      ? safeFetchBuffer(song.coverUrl, MAX_COVER_BYTES, { requireImage: true })
+          .then((cov) => {
+            if (cov?.buffer && looksLikeImageBuffer(cov.buffer)) {
+              const isPng = cov.buffer[0] === 0x89 && cov.buffer[1] === 0x50;
+              const isWebp = cov.buffer[0] === 0x52 && cov.buffer[1] === 0x49;
+              return {
+                mimeType: isPng ? 'image/png' : (isWebp ? 'image/webp' : 'image/jpeg'),
+                bytes: cov.buffer.length,
+                base64: cov.buffer.toString('base64'),
+              };
+            }
+            return null;
+          })
+          .catch(() => null)
+      : Promise.resolve(null);
+
+    const prepPromise = downloaded
+      ? prepareNativeAudioFile({
+          buffer: downloaded.buffer,
+          cacheDir: mediaCacheDir,
+          startSec: desiredStartSec,
+          maxSeconds: cleanClipSec,
+          maxBytes: MAX_NATIVE_CLIP_BYTES,
+        })
+      : Promise.resolve(null);
+
+    const [prep, cover] = await Promise.all([prepPromise, coverPromise]);
+
+    if (downloaded && prep) {
       if (prep.ok && prep.filePath) {
         const appliedStart = prep.startSecApplied ?? desiredStartSec;
         const isTrial = audioSourceKind === 'platform_trial_clip';
@@ -1115,22 +1137,6 @@ export function createMusicClient({
       }
     }
 
-    let cover = null;
-    if (includeCover && song.coverUrl) {
-      try {
-        const cov = await safeFetchBuffer(song.coverUrl, MAX_COVER_BYTES, { requireImage: true });
-        if (cov?.buffer && looksLikeImageBuffer(cov.buffer)) {
-          const isPng = cov.buffer[0] === 0x89 && cov.buffer[1] === 0x50;
-          const isWebp = cov.buffer[0] === 0x52 && cov.buffer[1] === 0x49;
-          cover = {
-            mimeType: isPng ? 'image/png' : (isWebp ? 'image/webp' : 'image/jpeg'),
-            bytes: cov.buffer.length,
-            base64: cov.buffer.toString('base64'),
-          };
-        }
-      } catch {}
-    }
-
     return {
       ok: true,
       song: {
@@ -1159,9 +1165,12 @@ export function createMusicClient({
       const searchRes = await searchMusic(parsed.query || String(targetOrQuery), { platform, limit: 5 });
       const candidate = searchRes.items?.[0];
       if (!candidate) throw new Error(`未搜到可分享的歌曲：${targetOrQuery}`);
-      song = candidate.platform === 'qq'
-        ? await fetchQqSongDetail({ songMid: candidate.songMid, songId: candidate.songId }).catch(() => candidate)
-        : await fetchNeteaseSongDetail(candidate.id).catch(() => candidate);
+      const hasCompleteShareFields = Boolean(candidate.title && candidate.shareUrl && candidate.coverUrl && (candidate.songId || candidate.id || candidate.songMid));
+      song = hasCompleteShareFields
+        ? candidate
+        : (candidate.platform === 'qq'
+          ? await fetchQqSongDetail({ songMid: candidate.songMid, songId: candidate.songId }).catch(() => candidate)
+          : await fetchNeteaseSongDetail(candidate.id).catch(() => candidate));
     }
     let audioStreamUrl = '';
     try {

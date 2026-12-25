@@ -1,3 +1,4 @@
+import { notifySessionUnreadAdvancement } from '../routes/http-abort-and-error-helpers.js';
 import { hasSoupReveal } from '../tabletop-games.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -103,6 +104,7 @@ export function createSnapshotAndNoticesRuntime({
       time: Date.now(),
     };
     st.lastUnreadSeq = msg.seq;
+    notifySessionUnreadAdvancement(st);
     st.lastIncomingAt = Date.now();
     if ((typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key)) {
       onOwnerPrivateIncomingV2(key, st, msgText);
@@ -217,6 +219,7 @@ export function createSnapshotAndNoticesRuntime({
       if (textStr || plainStr) {
         const seq = (Number.isSafeInteger(st.lastUnreadSeq) ? st.lastUnreadSeq : 0) + 1;
         st.lastUnreadSeq = seq;
+        notifySessionUnreadAdvancement(st);
         const sender = (typeof sanitizeDisplayName === 'function' ? sanitizeDisplayName(userMessage.sender) : String(userMessage.sender || '').trim())
           || String(userMessage.userId ?? '未知');
         const isOwner = Boolean(userMessage.isOwner);

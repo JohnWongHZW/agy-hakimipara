@@ -9,15 +9,12 @@ import { parsePlatformKey, validateRouteSessionTarget } from '../platform-key.js
 import { SENSITIVE_RE } from '../sensitive.js';
 import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 
-function isPlainObj(v) {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-}
-
-function checkLoopbackRequest(req, isLoopback) {
-  if (typeof isLoopback === 'boolean') return isLoopback;
-  const addr = String(req?.socket?.remoteAddress || '').trim().toLowerCase();
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
-}
+import {
+  checkLoopbackRequest,
+  evaluateAgentPostBodyScope,
+  isPlainObj,
+  verifyAgentRouteAuth,
+} from './route-guards.js';
 
 export function createMusicRoutes(ctx) {
   return async function handleMusicRoutes(req, res, url, { sendJson, readBody, isLoopback } = {}) {
@@ -29,7 +26,8 @@ export function createMusicRoutes(ctx) {
       return true;
     }
 
-    const musicClient = ctx.musicClient;
+    const mediaDomain = ctx.domains?.media || ctx;
+    const musicClient = mediaDomain.musicClient ?? ctx.musicClient;
     if (!musicClient) {
       sendJson({ ok: false, error: '音乐客户端尚未初始化' }, 503);
       return true;
@@ -45,6 +43,11 @@ export function createMusicRoutes(ctx) {
       }
       if (!ctx.v2ToolEnabled('music')) {
         sendJson({ ok: false, error: '控制台已关闭音乐听歌与点歌功能' }, 403);
+        return true;
+      }
+      const listenAuth = verifyAgentRouteAuth(req, ctx, { key: url.searchParams.get('key') || '' });
+      if (!listenAuth.ok) {
+        sendJson({ ok: false, error: listenAuth.error }, listenAuth.status || 403);
         return true;
       }
       const target = String(url.searchParams.get('target') || '').trim();
@@ -88,6 +91,11 @@ export function createMusicRoutes(ctx) {
         sendJson({ ok: false, error: '控制台已关闭音乐听歌与点歌功能' }, 403);
         return true;
       }
+      const searchAuth = verifyAgentRouteAuth(req, ctx, { key: url.searchParams.get('key') || '' });
+      if (!searchAuth.ok) {
+        sendJson({ ok: false, error: searchAuth.error }, searchAuth.status || 403);
+        return true;
+      }
       const query = String(url.searchParams.get('query') || '').trim();
       const musicCfg = normalizeMusicConfig(ctx.cfg.socialV2?.music ?? DEFAULT_MUSIC_CONFIG);
       const platform = String(url.searchParams.get('platform') || musicCfg.preferPlatform || 'auto').trim();
@@ -120,8 +128,9 @@ export function createMusicRoutes(ctx) {
         return true;
       }
       const resolvedKey = targetCheck.key;
-      if (!req.headers['x-agent-token'] || !ctx.agentTokenOk(resolvedKey, req.headers['x-agent-token'])) {
-        sendJson({ ok: false, error: 'agent token 无效或已过期' }, 403);
+      const bodyScope = evaluateAgentPostBodyScope(req, resolvedKey, ctx);
+      if (!req.headers['x-agent-token'] || !bodyScope.allowed) {
+        sendJson({ ok: false, error: bodyScope.error || 'agent token 无效或已过期' }, bodyScope.status || 403);
         return true;
       }
       const parsed = parsePlatformKey(resolvedKey);

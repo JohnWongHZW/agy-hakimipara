@@ -5,6 +5,7 @@ import { handleExtractAndSendVideoRoute, handleSendBiliDigestForwardRoute, handl
 /** 二代社交贴图/语音与媒体发送 HTTP 路由模块 (src/routes/social-v2-media.js) */
 import fs from 'node:fs';
 import path from 'node:path';
+import { handleExtDeliverVoiceRoute } from './route-guards.js';
 import { generateImageWithCodex } from '../codex-imagegen.js';
 import { generateImageViaComfyUi, generateImageViaOpenAiCompat } from '../ref-image-lib.js';
 import { getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
@@ -715,6 +716,9 @@ export function createSocialV2MediaRoutes(ctx) {
         sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
       }
       return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/socialV2/ext-deliver-voice') {
+      return handleExtDeliverVoiceRoute(req, ctx, { readBody, sendJson });
     }
     if (req.method === 'POST' && url.pathname === '/api/socialV2/send-voice') {
       const body = await readBody();

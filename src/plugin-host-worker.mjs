@@ -14,6 +14,19 @@ import {
   normalizeMenuCommands,
   normalizeMenuGroup,
 } from './extensions/menu-metadata.js';
+import {
+  ALLOWED_HOOK_NAMES,
+  DEFAULT_SKIP_DIR_NAMES as SKIP_DIR_NAMES,
+  SNAPSHOT_DIR_NAME,
+  MARKET_SOURCE_FILE,
+  isPlainObject,
+  normalizeSettingField,
+  inferSettingsFromDefaultConfig,
+  normalizeActionDefs,
+  extractAllowedExtensionHooks,
+  computeDirStamp,
+  prepareDirectoryEntrySnapshot,
+} from './extensions/manifest-utils.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export async function runObservation(busy, fn, ctx) {
@@ -37,15 +50,7 @@ export function startPluginHostWorker() {
   workerStarted = true;
   const busyObservers = new WeakSet();
 
-  const VALID_SETTING_TYPES = new Set(['boolean', 'text', 'password', 'number', 'textarea', 'select']);
-  const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.hakimi-cache', '.hakimi-downloads', '.trash']);
-  const SNAPSHOT_DIR_NAME = '.hakimi-cache';
-  const MARKET_SOURCE_FILE = '.hakimi-source.json';
   const plugins = new Map(); // id -> { meta, mod, commands, hooks, actions, onConfigChange }
-
-  function isPlainObject(v) {
-    return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-  }
 
   function readJsonFileSafe(filePath) {
     try {
@@ -56,162 +61,6 @@ export function startPluginHostWorker() {
     } catch {
       return null;
     }
-  }
-
-  function collectExtFiles(dir, base = dir, out = []) {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return out;
-    }
-    for (const ent of entries) {
-      if (SKIP_DIR_NAMES.has(ent.name)) continue;
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) {
-        collectExtFiles(full, base, out);
-      } else if (ent.isFile()) {
-        out.push(path.relative(base, full));
-      }
-    }
-    return out;
-  }
-
-  function computeDirStamp(dir) {
-    const files = collectExtFiles(dir);
-    let maxMtime = 0;
-    for (const rel of files) {
-      try {
-        const m = fs.statSync(path.join(dir, rel)).mtimeMs;
-        if (m > maxMtime) maxMtime = m;
-      } catch {}
-    }
-    return Math.round(maxMtime) + '_' + files.length;
-  }
-
-  function copyDirSnapshot(srcDir, dstDir) {
-    fs.mkdirSync(dstDir, { recursive: true });
-    for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
-      if (SKIP_DIR_NAMES.has(ent.name)) continue;
-      const src = path.join(srcDir, ent.name);
-      const dst = path.join(dstDir, ent.name);
-      if (ent.isDirectory()) {
-        copyDirSnapshot(src, dst);
-      } else if (ent.isFile()) {
-        fs.copyFileSync(src, dst);
-      }
-    }
-  }
-
-  function prepareDirectoryEntrySnapshot(extRootDir, entryFileName, stamp) {
-    const cacheRoot = path.join(extRootDir, SNAPSHOT_DIR_NAME);
-    const snapDir = path.join(cacheRoot, stamp);
-    if (!fs.existsSync(path.join(snapDir, entryFileName))) {
-      copyDirSnapshot(extRootDir, snapDir);
-    }
-    try {
-      for (const ent of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
-        if (ent.isDirectory() && ent.name !== stamp) {
-          fs.rmSync(path.join(cacheRoot, ent.name), { recursive: true, force: true });
-        }
-      }
-    } catch {}
-    return path.join(snapDir, entryFileName);
-  }
-
-  function normalizeSettingOptions(rawOpts) {
-    if (!Array.isArray(rawOpts)) return [];
-    const out = [];
-    for (const item of rawOpts.slice(0, 50)) {
-      if (typeof item === 'string' || typeof item === 'number') {
-        const val = String(item);
-        out.push({ label: val, value: val });
-      } else if (isPlainObject(item) && item.value !== undefined) {
-        const val = String(item.value);
-        out.push({ label: String(item.label ?? val).slice(0, 60), value: val });
-      }
-    }
-    return out;
-  }
-
-  function normalizeSettingField(raw) {
-    if (!isPlainObject(raw)) return null;
-    const key = String(raw.key || '').trim().replace(/[^\w.-]/g, '').slice(0, 64);
-    if (!key) return null;
-    let type = String(raw.type || '').trim().toLowerCase();
-    if (!VALID_SETTING_TYPES.has(type)) {
-      if (typeof raw.default === 'boolean') type = 'boolean';
-      else if (typeof raw.default === 'number') type = 'number';
-      else if (Array.isArray(raw.options) && raw.options.length > 0) type = 'select';
-      else type = 'text';
-    }
-    const secret = raw.secret === true || type === 'password';
-    let defVal = raw.default;
-    if (type === 'boolean') defVal = Boolean(defVal);
-    else if (type === 'number') defVal = Number.isFinite(Number(defVal)) ? Number(defVal) : 0;
-    else defVal = defVal !== undefined && defVal !== null ? String(defVal) : '';
-
-    const out = {
-      key,
-      label: String(raw.label || key).trim().slice(0, 60),
-      type,
-      secret,
-      default: defVal,
-      description: String(raw.description || '').trim().slice(0, 200),
-      placeholder: String(raw.placeholder || '').trim().slice(0, 120),
-    };
-    if (type === 'number') {
-      if (Number.isFinite(Number(raw.min))) out.min = Number(raw.min);
-      if (Number.isFinite(Number(raw.max))) out.max = Number(raw.max);
-      if (Number.isFinite(Number(raw.step)) && Number(raw.step) > 0) out.step = Number(raw.step);
-    }
-    if (type === 'select') {
-      out.options = normalizeSettingOptions(raw.options);
-    }
-    return out;
-  }
-
-  function inferSettingsFromDefaultConfig(defaultCfg) {
-    if (!isPlainObject(defaultCfg)) return [];
-    const inferred = [];
-    for (const [rawK, rawV] of Object.entries(defaultCfg).slice(0, 40)) {
-      const key = String(rawK || '').trim().replace(/[^\w.-]/g, '').slice(0, 64);
-      if (!key) continue;
-      let type = 'text';
-      if (typeof rawV === 'boolean') type = 'boolean';
-      else if (typeof rawV === 'number') type = 'number';
-      else if (/(?:key|secret|token|password|cookie)/i.test(key)) type = 'password';
-      else if (typeof rawV === 'string' && rawV.includes('\n')) type = 'textarea';
-      else if (typeof rawV !== 'string') continue;
-      inferred.push(normalizeSettingField({ key, label: key, type, default: rawV }));
-    }
-    return inferred.filter(Boolean);
-  }
-
-  function normalizeActionDefs(rawActions) {
-    const out = {};
-    if (!isPlainObject(rawActions)) return out;
-    for (const [rawId, rawSpec] of Object.entries(rawActions).slice(0, 20)) {
-      const id = String(rawId || '').trim().replace(/[^\w.-]/g, '').slice(0, 48);
-      if (!id) continue;
-      if (typeof rawSpec === 'function') {
-        out[id] = { id, label: id, description: '', run: rawSpec };
-      } else if (isPlainObject(rawSpec) && typeof rawSpec.run === 'function') {
-        const rawTimeout = Number(rawSpec.timeoutMs);
-        const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
-          ? Math.max(3000, Math.min(180000, Math.round(rawTimeout)))
-          : undefined;
-        out[id] = {
-          id,
-          label: String(rawSpec.label || id).trim().slice(0, 48),
-          description: String(rawSpec.description || '').trim().slice(0, 160),
-          hidden: Boolean(rawSpec.hidden),
-          ...(timeoutMs ? { timeoutMs } : {}),
-          run: rawSpec.run,
-        };
-      }
-    }
-    return out;
   }
 
   function normalizeLoadedModule(rawMod, fileName, manifest = null) {
@@ -248,23 +97,7 @@ export function startPluginHostWorker() {
       }
     }
 
-    const hooks = {};
-    if (isPlainObject(def.hooks)) {
-      for (const [hk, fn] of Object.entries(def.hooks)) {
-        if (hk !== 'onConfigChange' && typeof fn === 'function') {
-          hooks[hk] = fn;
-        }
-      }
-    } else {
-      for (const hk of ['onMessage', 'onBeforeWake', 'onAfterReply', 'onReplyDelivered', 'onTick']) {
-        if (typeof def[hk] === 'function') hooks[hk] = def[hk];
-      }
-    }
-
-    if (def.observeMessages === true && hooks.onMessage) {
-      hooks.onMessageObserved = hooks.onMessage;
-      delete hooks.onMessage;
-    }
+    const hooks = extractAllowedExtensionHooks(def);
     const onConfigChange = typeof def.hooks?.onConfigChange === 'function'
       ? def.hooks.onConfigChange
       : (typeof def.onConfigChange === 'function' ? def.onConfigChange : null);

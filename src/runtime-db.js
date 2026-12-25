@@ -346,37 +346,45 @@ export function createRuntimeDb({
     if (!cleanType) return { ok: false, error: 'taskType is required' };
     const cleanDedupe = String(dedupeKey || '').trim();
 
-    if (cleanDedupe) {
-      const existing = db.prepare(`
-        SELECT id, status FROM task_queue
-        WHERE dedupe_key = ? AND status IN ('pending', 'running')
-        LIMIT 1
-      `).get(cleanDedupe);
-      if (existing?.id) {
-        return { ok: true, id: Number(existing.id), deduplicated: true };
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (cleanDedupe) {
+        const existing = db.prepare(`
+          SELECT id, status FROM task_queue
+          WHERE dedupe_key = ? AND status IN ('pending', 'running')
+          LIMIT 1
+        `).get(cleanDedupe);
+        if (existing?.id) {
+          db.exec('COMMIT');
+          return { ok: true, id: Number(existing.id), deduplicated: true };
+        }
       }
-    }
 
-    const nextRunAt = nowMs + Math.max(0, Math.round(Number(delayMs) || 0));
-    const res = db.prepare(`
-      INSERT INTO task_queue(
-        lane, task_type, scope, dedupe_key, payload_json, priority, status,
-        attempts, max_attempts, next_run_at, created_at, updated_at
-      )
-      VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)
-    `).run(
-      cleanLane,
-      cleanType,
-      String(scope || '').trim(),
-      cleanDedupe,
-      JSON.stringify(payload ?? {}),
-      Math.round(Number(priority) || 50),
-      Math.max(1, Math.min(10, Math.round(Number(maxAttempts) || 3))),
-      nextRunAt,
-      nowMs,
-      nowMs,
-    );
-    return { ok: true, id: Number(res.lastInsertRowid), deduplicated: false };
+      const nextRunAt = nowMs + Math.max(0, Math.round(Number(delayMs) || 0));
+      const res = db.prepare(`
+        INSERT INTO task_queue(
+          lane, task_type, scope, dedupe_key, payload_json, priority, status,
+          attempts, max_attempts, next_run_at, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)
+      `).run(
+        cleanLane,
+        cleanType,
+        String(scope || '').trim(),
+        cleanDedupe,
+        JSON.stringify(payload ?? {}),
+        Math.round(Number(priority) || 50),
+        Math.max(1, Math.min(10, Math.round(Number(maxAttempts) || 3))),
+        nextRunAt,
+        nowMs,
+        nowMs,
+      );
+      db.exec('COMMIT');
+      return { ok: true, id: Number(res.lastInsertRowid), deduplicated: false };
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw err;
+    }
   }
 
   function claimNextTask({ lane = 'slow', nowMs = Date.now() } = {}) {
@@ -431,26 +439,37 @@ export function createRuntimeDb({
 
   function failTask(id, errorMsg = '', { backoffBaseMs = 2000, nowMs = Date.now() } = {}) {
     if (closed) return { requeued: false, dead: false };
-    const row = db.prepare(`SELECT attempts, max_attempts FROM task_queue WHERE id = ?`).get(Number(id));
-    if (!row) return { requeued: false, dead: false };
-    const attempts = Number(row.attempts) || 1;
-    const maxAttempts = Number(row.max_attempts) || 3;
-    const cleanErr = String(errorMsg || 'task failed').slice(0, 500);
-    if (attempts < maxAttempts) {
-      const nextRun = nowMs + Math.min(300_000, backoffBaseMs * (2 ** Math.max(0, attempts - 1)));
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db.prepare(`SELECT attempts, max_attempts FROM task_queue WHERE id = ?`).get(Number(id));
+      if (!row) {
+        db.exec('COMMIT');
+        return { requeued: false, dead: false };
+      }
+      const attempts = Number(row.attempts) || 1;
+      const maxAttempts = Number(row.max_attempts) || 3;
+      const cleanErr = String(errorMsg || 'task failed').slice(0, 500);
+      if (attempts < maxAttempts) {
+        const nextRun = nowMs + Math.min(300_000, backoffBaseMs * (2 ** Math.max(0, attempts - 1)));
+        db.prepare(`
+          UPDATE task_queue
+          SET status = 'pending', next_run_at = ?, last_error = ?, updated_at = ?
+          WHERE id = ?
+        `).run(nextRun, cleanErr, nowMs, Number(id));
+        db.exec('COMMIT');
+        return { requeued: true, dead: false, nextRunAt: nextRun };
+      }
       db.prepare(`
         UPDATE task_queue
-        SET status = 'pending', next_run_at = ?, last_error = ?, updated_at = ?
+        SET status = 'failed', last_error = ?, updated_at = ?
         WHERE id = ?
-      `).run(nextRun, cleanErr, nowMs, Number(id));
-      return { requeued: true, dead: false, nextRunAt: nextRun };
+      `).run(cleanErr, nowMs, Number(id));
+      db.exec('COMMIT');
+      return { requeued: false, dead: true };
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw err;
     }
-    db.prepare(`
-      UPDATE task_queue
-      SET status = 'failed', last_error = ?, updated_at = ?
-      WHERE id = ?
-    `).run(cleanErr, nowMs, Number(id));
-    return { requeued: false, dead: true };
   }
 
   function recoverStaleRunningTasks({ staleAfterMs = 120_000, nowMs = Date.now() } = {}) {
