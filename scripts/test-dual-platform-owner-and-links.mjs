@@ -804,9 +804,9 @@ async function run() {
       sqliteMemory,
       bot: { selfInfo: { user_id: '900000001', nickname: '小猫机器人' } },
       wechatBot: { selfInfo: { user_id: '800000099', wxid: 'wx_bot_self' } },
-      // 模拟联系人缓存刷新前无法解析主人微信 UID、刷新后才可解析的场景
+      // 模拟联系人缓存刷新前无法解析主人微信 UID 与绑定、刷新后才可解析的场景
       resolveOwnerWechatUid: () => (contactsRefreshed ? '800000001' : ''),
-      getResolvedIdentityLinks: () => [],
+      getResolvedIdentityLinks: () => (contactsRefreshed ? [{ qq: '55667788', wechat: '800000088' }] : []),
       getMemContactsCached: async () => {
         contactsRefreshed = true;
         return {
@@ -831,6 +831,11 @@ async function run() {
       idLinksContactsRes.body?.ownerPair?.resolvedOwnerWechatUid,
       '800000001',
       '联系人缓存刷新后应更新 ownerPair.resolvedOwnerWechatUid',
+    );
+    assert.deepEqual(
+      idLinksContactsRes.body?.resolvedLinks,
+      [{ qq: '55667788', wechat: '800000088' }],
+      '联系人缓存刷新后应重新计算并返回 resolvedLinks',
     );
     assert.deepEqual(
       (idLinksContactsRes.body?.availableContacts?.qq || []).map((x) => x.id),

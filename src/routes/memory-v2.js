@@ -368,13 +368,13 @@ export function createMemoryV2Routes(ctx) {
       };
       if (req.method === 'GET') {
         const links = normalizeIdentityLinks(cfg.socialV2?.identityLinks);
-        const resolvedLinks = typeof ctx.getResolvedIdentityLinks === 'function'
-          ? ctx.getResolvedIdentityLinks()
-          : [];
         let cached = null;
         try {
           cached = typeof getMemContactsCached === 'function' ? await getMemContactsCached() : null;
         } catch {}
+        const resolvedLinks = typeof ctx.getResolvedIdentityLinks === 'function'
+          ? ctx.getResolvedIdentityLinks()
+          : [];
         const refreshedOwnerWxUid = (typeof ctx.resolveOwnerWechatUid === 'function'
           ? String(ctx.resolveOwnerWechatUid() || '').trim()
           : '') || ownerPair.resolvedOwnerWechatUid;
