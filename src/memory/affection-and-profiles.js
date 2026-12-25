@@ -43,7 +43,8 @@ export function createAffectionAndProfileMethods({
   function upsertProfile({
     groupId = '',
     userId = '',
-    nickname = '',
+    nickname = undefined,
+    nicknameLocked = undefined,
     summary = undefined,
     tags = null,
     aliases = null,
@@ -121,21 +122,31 @@ export function createAffectionAndProfileMethods({
       const initDmRelSrc = cleanDmRel !== null
         ? resolveEditedSource(true, cleanDmRel, privCur?.dm_relation || '', privCur?.dm_relation_source || '')
         : '';
+      const initNickLock = (typeof nicknameLocked === 'boolean')
+        ? (nicknameLocked ? 1 : 0)
+        : (cleanName ? 1 : 0);
       db.prepareCached(`
         INSERT INTO member_profiles(
-          group_id, user_id, nickname, summary, summary_source, tags_json,
+          group_id, user_id, nickname, nickname_locked, summary, summary_source, tags_json,
           aliases_json, relation, relation_source, dm_nickname, dm_relation, dm_relation_source, dm_summary, dm_summary_source, jokes_json, archived_jokes_json,
           msg_count, interaction_count, affinity, affinity_locked, affinity_note, affinity_updated_at,
           last_seen_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
       `).run(
-        gid, uid, cleanName, cleanSum, initSumSrc, tagsJson,
+        gid, uid, cleanName, initNickLock, cleanSum, initSumSrc, tagsJson,
         aliasesJson, cleanRel || '', initRelSrc, cleanDmNick || '', cleanDmRel || '', initDmRelSrc, cleanDmSum || '', initDmSumSrc, jokesJson, archivedJokesJson,
         initAff, initLock, initNote, affinity !== undefined ? nowMs : 0,
         nowMs, nowMs,
       );
     } else {
+      const hasNickField = nickname !== undefined;
+      const nextNick = hasNickField ? cleanName : (cur.nickname || '');
+      const nextNickLock = (typeof nicknameLocked === 'boolean')
+        ? (nicknameLocked ? 1 : 0)
+        : (hasNickField
+          ? (cleanName ? (cleanName !== (cur.nickname || '') ? 1 : Number(cur.nickname_locked || 0)) : 0)
+          : Number(cur.nickname_locked || 0));
       const nextSum = summary !== undefined ? cleanSum : cur.summary;
       const nextSumSrc = resolveEditedSource(summary !== undefined, nextSum, cur.summary, cur.summary_source, AUTO_RULE_SUM_RE);
       const nextTags = tags !== null ? tagsJson : cur.tags_json;
@@ -159,7 +170,8 @@ export function createAffectionAndProfileMethods({
       const nextAffTs = (affinity !== undefined || affinityLocked !== undefined) ? nowMs : (Number(cur.affinity_updated_at) || 0);
       db.prepareCached(`
         UPDATE member_profiles SET
-          nickname = CASE WHEN ? <> '' THEN ? ELSE nickname END,
+          nickname = ?,
+          nickname_locked = ?,
           summary = ?,
           summary_source = ?,
           tags_json = ?,
@@ -180,7 +192,7 @@ export function createAffectionAndProfileMethods({
           updated_at = ?
         WHERE group_id = ? AND user_id = ?
       `).run(
-        cleanName, cleanName, nextSum, nextSumSrc, nextTags,
+        nextNick, nextNickLock, nextSum, nextSumSrc, nextTags,
         nextAliases, nextRel, nextRelSrc, nextDmNick, nextDmRel, nextDmRelSrc, nextDmSum, nextDmSumSrc, nextJokes, nextArchivedJokes,
         nextAff, nextLock, nextNote, nextAffTs,
         nowMs, gid, uid,

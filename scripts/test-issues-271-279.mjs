@@ -186,3 +186,108 @@ test('Issue #272: guard-hook.mjs 默认拒绝外部 MCP，配置 security.allowe
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('Issue #283: 人物档案手动修改公开昵称后自动锁定 nickname_locked，不被下次群名片发言覆盖，清空即恢复自动同步', async () => {
+  const { createSqliteMemoryEngine } = await import('../src/memory-sqlite.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-283-'));
+  const mem = createSqliteMemoryEngine({ stateDir: dir, log() {} });
+  try {
+    mem.recordEvent({ scope: 'qq:group:888', userId: '10086', nickname: '原群名片', text: '大家好', isSelf: false });
+    assert.equal(mem.getMemberDetail({ groupId: '888', userId: '10086' }).profile.nickname, '原群名片');
+
+    // 手动修改公开昵称 -> 自动锁定，后续群发言不覆盖
+    mem.upsertProfile({ groupId: '888', userId: '10086', nickname: '阿明' });
+    mem.recordEvent({ scope: 'qq:group:888', userId: '10086', nickname: '新群名片会被拦', text: '又说话了', isSelf: false });
+    assert.equal(mem.getMemberDetail({ groupId: '888', userId: '10086' }).profile.nickname, '阿明');
+
+    // 清空公开昵称（或显式解锁）-> 恢复自动同步群名片
+    mem.upsertProfile({ groupId: '888', userId: '10086', nickname: '' });
+    mem.recordEvent({ scope: 'qq:group:888', userId: '10086', nickname: '恢复同步后的名片', text: '再说一句', isSelf: false });
+    assert.equal(mem.getMemberDetail({ groupId: '888', userId: '10086' }).profile.nickname, '恢复同步后的名片');
+  } finally {
+    mem.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #281: ownerProactive 聚合白名单群聊近期主人互动时间与片段，避免群里刚聊完私聊误判失联', async () => {
+  const { createOwnerProactiveScheduler } = await import('../src/bridge/owner-proactive-scheduler.js');
+  const now = Date.now();
+  const sixHoursAgo = now - 6 * 3600_000;
+  const fiveMinAgo = now - 5 * 60_000;
+  const socialV2 = {
+    conversations: new Map([
+      ['qq:private:10001', { lastIncomingAt: sixHoursAgo, lastAiReplyAt: sixHoursAgo, recentMessages: [{ isOwner: true, sender: '主人', text: '早安', time: sixHoursAgo }] }],
+      ['qq:group:9001', { lastIncomingAt: fiveMinAgo, lastAiReplyAt: fiveMinAgo + 1000, recentMessages: [{ isOwner: true, sender: '主人', text: '群里刚聊完副本', time: fiveMinAgo }, { isSelf: true, sender: '我', text: '哈哈下把继续', time: fiveMinAgo + 1000 }] }],
+    ]),
+  };
+  const sched = createOwnerProactiveScheduler({
+    rootDir: process.cwd(),
+    cfg: { ownerQQ: '10001', socialV2: { context: { privateReadGroupMemory: true } } },
+    socialV2,
+    convKey: (k) => k,
+    boundedTimerDelay: (ms) => ms,
+    readConfigObject: () => ({}),
+    atomicWriteJson: () => {},
+    getCurrentMode: () => 'reserved2',
+    getDshReady: () => true,
+    isOnebotOnline: () => true,
+    isOwnerQqSessionKey: (k) => k === 'qq:private:10001',
+    proactiveTargetEnabled: () => true,
+    getSocialV2State: (k) => socialV2.conversations.get(k),
+    saveSocialV2State: () => {},
+    ensureWakeableV2: () => true,
+    scheduleSocialReply: () => {},
+    log: () => {},
+  });
+  const combined = sched.getCombinedOwnerContextV2();
+  assert.equal(combined.lastOwnerAt, fiveMinAgo, 'lastOwnerAt 必须感知 5 分钟前在群聊的主人发言');
+  assert.equal(combined.lastOwnerGroupActiveAt, fiveMinAgo);
+  assert.equal(combined.lastOwnerGroupSnippet, '群里刚聊完副本');
+  assert.ok(combined.recentMessages.some((m) => String(m.text || '').includes('[群聊] 群里刚聊完副本')));
+});
+
+test('Issue #280: QQ 空间支持楼中楼回复参数、追踪近期互动说说与 repliedCommentIds 去重持久化', async () => {
+  const { createQzoneClient, normalizeQzoneConfig } = await import('../src/qzone-client.js');
+  assert.equal(normalizeQzoneConfig({}).replyToCommentsEnabled, false);
+  assert.equal(normalizeQzoneConfig({ replyToCommentsEnabled: true, maxRepliesPerFeed: 9 }).maxRepliesPerFeed, 5);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-280-'));
+  const webhookCalls = [];
+  try {
+    const client = createQzoneClient({
+      stateDir: dir,
+      getConfig: () => ({
+        enabled: true,
+        cookieMode: 'webhook',
+        webhookUrl: 'http://127.0.0.1:18999/qzone',
+        replyToCommentsEnabled: true,
+        maxRepliesPerFeed: 2,
+      }),
+      getSelfUserId: () => '469508057',
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body || '{}');
+        webhookCalls.push(body);
+        const payload = { ok: true, tid: 'tid_self_001', comments: [] };
+        return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
+      },
+      log: () => {},
+    });
+
+    // 1) 一级评论自动纳入近期追踪列表
+    const c1 = await client.commentFeed({ tid: 'feed_abc123', targetUin: '10002', content: '这个好看呀', feedContentPreview: '今天买了新键盘' });
+    assert.equal(c1.ok, true);
+    assert.equal(client.getTrackedFeeds().length, 1);
+
+    // 2) 楼中楼回复透传 commentId / replyUin 并持久化记录 repliedCommentIds 与 replyCount
+    const r1 = await client.commentFeed({ tid: 'feed_abc123', targetUin: '10002', content: '对呀我也想买同款', commentId: 'cmt_99', replyUin: '10002' });
+    assert.equal(r1.ok, true);
+    assert.equal(webhookCalls[1].action, 'reply_comment');
+    assert.equal(webhookCalls[1].commentId, 'cmt_99');
+    assert.equal(webhookCalls[1].replyUin, '10002');
+    assert.equal(client.hasRepliedComment('cmt_99'), true);
+    assert.equal(client.getTrackedFeeds()[0].replyCount, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

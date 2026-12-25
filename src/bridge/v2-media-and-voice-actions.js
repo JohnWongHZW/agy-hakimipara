@@ -868,7 +868,18 @@ export function createMediaAndVoiceActions(deps) {
   function checkImageBudget(key) {
     const session = canonicalV2Key(key) || key;
     const owner = isPrivateSessionKey(session) && isOwnerChatSessionKey?.(session);
-    checkImageRateLimit(genImageSendTimes.get(session) ?? [], cfg.socialV2?.send ?? {}, owner);
+    const sendCfg = { ...(cfg.socialV2?.send ?? {}) };
+    // 若用户在 AGY 生图工作室 imagegenGuard 中显式将限流设为 0（不限），且未单独配置 socialV2.send 限流，则尊重工作室配置避免画完图扣费后在发 QQ 阶段被硬编码 2/10 拦截
+    const igGuard = refImageStore?.getImagegenGuard?.() || cfg.imagegenGuard || null;
+    if (igGuard && typeof igGuard === 'object') {
+      if (igGuard.maxPerHourPerSession === 0 && sendCfg.maxImagesPerHour === undefined) {
+        sendCfg.maxImagesPerHour = 0;
+      }
+      if (igGuard.cooldownSec === 0 && sendCfg.maxImagesPerMinute === undefined) {
+        sendCfg.maxImagesPerMinute = 0;
+      }
+    }
+    checkImageRateLimit(genImageSendTimes.get(session) ?? [], sendCfg, owner);
     return session;
   }
 

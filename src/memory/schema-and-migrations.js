@@ -291,6 +291,7 @@ export function initSqliteMemorySchema(db, log = () => {}) {
     ['jokes_json', "TEXT NOT NULL DEFAULT '[]'"],
     ['archived_jokes_json', "TEXT NOT NULL DEFAULT '[]'"],
     ['affinity_locked', 'INTEGER NOT NULL DEFAULT 0'],
+    ['nickname_locked', 'INTEGER NOT NULL DEFAULT 0'],
     ['affinity_note', "TEXT NOT NULL DEFAULT ''"],
     ['affinity_updated_at', 'INTEGER NOT NULL DEFAULT 0'],
     ['trust', 'REAL NOT NULL DEFAULT 0'],

@@ -381,7 +381,8 @@ export function createWakePromptAndScheduler(deps) {
       contextQuery,
       shortHistory,
     });
-    const crossGroupLine = (onDemandActive && reason !== 'bootstrap' && rawCrossGroupLine && !hasQueryRelevanceOverlap(rawCrossGroupLine, contextQuery))
+    const isProactiveOwnerWake = isOwnerMemorySession && /^(?:proactiveCheck|ownerMorningAlarm|ownerEventAlarm|ownerStartupCheck)/i.test(String(reason || ''));
+    const crossGroupLine = (onDemandActive && reason !== 'bootstrap' && !isProactiveOwnerWake && rawCrossGroupLine && !hasQueryRelevanceOverlap(rawCrossGroupLine, contextQuery))
       ? ''
       : rawCrossGroupLine;
     const sharedMemLine = providerActive ? '' : sharedMemory.buildPromptInjection({

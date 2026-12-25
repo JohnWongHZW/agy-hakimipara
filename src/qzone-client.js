@@ -37,6 +37,8 @@ export const DEFAULT_QZONE_CONFIG = Object.freeze({
   interactStrategy: 'like_and_comment', // 'like_only' | 'like_and_comment'
   commentProbability: 0.35,
   recordSightingsToSharedMemory: true,
+  replyToCommentsEnabled: false,
+  maxRepliesPerFeed: 2,
 });
 
 const ALLOWED_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
@@ -468,6 +470,10 @@ export function normalizeQzoneConfig(raw = {}, prev = DEFAULT_QZONE_CONFIG) {
     recordSightingsToSharedMemory: src.recordSightingsToSharedMemory !== undefined
       ? src.recordSightingsToSharedMemory !== false
       : (base.recordSightingsToSharedMemory !== false),
+    replyToCommentsEnabled: src.replyToCommentsEnabled !== undefined
+      ? src.replyToCommentsEnabled === true
+      : (base.replyToCommentsEnabled === true),
+    maxRepliesPerFeed: clampInt(src.maxRepliesPerFeed ?? base.maxRepliesPerFeed, DEFAULT_QZONE_CONFIG.maxRepliesPerFeed, 1, 5),
   };
 }
 
@@ -655,6 +661,8 @@ export function createQzoneClient({
       lastBrowseAt: 0,
       seenTids: [],
       selfPublishedTids: [],
+      trackedFeeds: [],
+      repliedCommentIds: [],
       autoPostedDates: [],
       pausedReason: '',
       records: [],
@@ -662,6 +670,31 @@ export function createQzoneClient({
   }
 
   let state = { ledger: createEmptyLedger() };
+
+  function normalizeTrackedFeeds(rawList) {
+    if (!Array.isArray(rawList)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') continue;
+      const tid = String(item.tid || '').trim();
+      const hostUin = String(item.hostUin || '').replace(/\D/g, '');
+      if (!tid || !hostUin) continue;
+      const key = `${hostUin}:${tid}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        tid,
+        hostUin,
+        contentPreview: cleanShortText(item.contentPreview || '', 120),
+        myComment: cleanShortText(item.myComment || '', 120),
+        isSelfFeed: Boolean(item.isSelfFeed),
+        replyCount: Math.max(0, Math.round(Number(item.replyCount) || 0)),
+        trackedAt: Math.max(0, Number(item.trackedAt) || Date.now()),
+      });
+    }
+    return out.slice(-15);
+  }
 
   function normalizeLedger(raw) {
     const def = createEmptyLedger();
@@ -678,6 +711,10 @@ export function createQzoneClient({
         : [],
       selfPublishedTids: Array.isArray(raw.selfPublishedTids)
         ? raw.selfPublishedTids.map((x) => String(x || '').trim()).filter(Boolean).slice(-200)
+        : [],
+      trackedFeeds: normalizeTrackedFeeds(raw.trackedFeeds),
+      repliedCommentIds: Array.isArray(raw.repliedCommentIds)
+        ? [...new Set(raw.repliedCommentIds.map((x) => String(x || '').trim()).filter(Boolean))].slice(-300)
         : [],
       autoPostedDates: Array.isArray(raw.autoPostedDates)
         ? raw.autoPostedDates.map((x) => String(x || '').trim()).filter(Boolean).slice(-30)
@@ -725,6 +762,8 @@ export function createQzoneClient({
         lastBrowseAt: state.ledger.lastBrowseAt || 0,
         seenTids: Array.isArray(state.ledger.seenTids) ? state.ledger.seenTids.slice(-400) : [],
         selfPublishedTids: Array.isArray(state.ledger.selfPublishedTids) ? state.ledger.selfPublishedTids.slice(-200) : [],
+        trackedFeeds: normalizeTrackedFeeds(state.ledger.trackedFeeds),
+        repliedCommentIds: Array.isArray(state.ledger.repliedCommentIds) ? state.ledger.repliedCommentIds.slice(-300) : [],
         autoPostedDates: Array.isArray(state.ledger.autoPostedDates) ? state.ledger.autoPostedDates.slice(-30) : [],
         pausedReason: cleanShortText(state.ledger.pausedReason, 200),
         records: Array.isArray(state.ledger.records) ? state.ledger.records.slice(0, 50) : [],
@@ -765,6 +804,63 @@ export function createQzoneClient({
     }
     l.browsedCount += 1;
     l.lastBrowseAt = nowMs;
+    saveState();
+  }
+
+  function trackFeedForReplies({ tid = '', hostUin = '', contentPreview = '', myComment = '', isSelfFeed = false } = {}, nowMs = Date.now()) {
+    const l = ensureLedgerToday(nowMs);
+    const cleanTid = String(tid || '').trim();
+    const cleanHost = String(hostUin || '').replace(/\D/g, '');
+    if (!cleanTid || !cleanHost) return;
+    if (!Array.isArray(l.trackedFeeds)) l.trackedFeeds = [];
+    const cutoff = nowMs - 48 * 3600_000;
+    l.trackedFeeds = l.trackedFeeds.filter((x) => x && (Number(x.trackedAt) || 0) >= cutoff);
+    const idx = l.trackedFeeds.findIndex((x) => x.tid === cleanTid && x.hostUin === cleanHost);
+    if (idx >= 0) {
+      if (contentPreview) l.trackedFeeds[idx].contentPreview = cleanShortText(contentPreview, 120);
+      if (myComment) l.trackedFeeds[idx].myComment = cleanShortText(myComment, 120);
+      if (isSelfFeed) l.trackedFeeds[idx].isSelfFeed = true;
+      l.trackedFeeds[idx].trackedAt = nowMs;
+    } else {
+      l.trackedFeeds.push({
+        tid: cleanTid,
+        hostUin: cleanHost,
+        contentPreview: cleanShortText(contentPreview, 120),
+        myComment: cleanShortText(myComment, 120),
+        isSelfFeed: Boolean(isSelfFeed),
+        replyCount: 0,
+        trackedAt: nowMs,
+      });
+      if (l.trackedFeeds.length > 15) l.trackedFeeds = l.trackedFeeds.slice(-15);
+    }
+    saveState();
+  }
+
+  function getTrackedFeeds(nowMs = Date.now()) {
+    const l = ensureLedgerToday(nowMs);
+    const cutoff = nowMs - 48 * 3600_000;
+    return (Array.isArray(l.trackedFeeds) ? l.trackedFeeds : []).filter((x) => x && (Number(x.trackedAt) || 0) >= cutoff);
+  }
+
+  function hasRepliedComment(commentId, nowMs = Date.now()) {
+    const cleanCid = String(commentId || '').trim();
+    if (!cleanCid) return true;
+    const l = ensureLedgerToday(nowMs);
+    return Array.isArray(l.repliedCommentIds) && l.repliedCommentIds.includes(cleanCid);
+  }
+
+  function markCommentReplied(commentId, tid = '', hostUin = '', incrementFeedCount = false, nowMs = Date.now()) {
+    const cleanCid = String(commentId || '').trim();
+    const l = ensureLedgerToday(nowMs);
+    if (!Array.isArray(l.repliedCommentIds)) l.repliedCommentIds = [];
+    if (cleanCid && !l.repliedCommentIds.includes(cleanCid)) {
+      l.repliedCommentIds.push(cleanCid);
+      if (l.repliedCommentIds.length > 300) l.repliedCommentIds = l.repliedCommentIds.slice(-300);
+    }
+    if (incrementFeedCount && tid && hostUin && Array.isArray(l.trackedFeeds)) {
+      const hit = l.trackedFeeds.find((x) => x.tid === String(tid).trim() && x.hostUin === String(hostUin).replace(/\D/g, ''));
+      if (hit) hit.replyCount = (Number(hit.replyCount) || 0) + 1;
+    }
     saveState();
   }
 
@@ -1288,6 +1384,7 @@ export function createQzoneClient({
     if (tid) {
       ledger.selfPublishedTids.push(tid);
       if (ledger.selfPublishedTids.length > 200) ledger.selfPublishedTids = ledger.selfPublishedTids.slice(-200);
+      trackFeedForReplies({ tid, hostUin: creds.uin, contentPreview: textCheck.text, isSelfFeed: true }, nowMs);
     }
     if (markAutoDate && !ledger.autoPostedDates.includes(ledger.dateStr)) {
       ledger.autoPostedDates.push(ledger.dateStr);
@@ -1359,7 +1456,71 @@ export function createQzoneClient({
     return { ok: true, tid: cleanTid, targetUin: hostUin, ledger: getLedgerSummary(nowMs) };
   }
 
-  async function commentFeed({ tid = '', targetUin = '', content = '' } = {}, nowMs = Date.now()) {
+  async function listFeedComments({ tid = '', targetUin = '' } = {}, nowMs = Date.now()) {
+    const cfg = normalizeQzoneConfig(getConfig());
+    if (!cfg.enabled) return { ok: false, statusCode: 403, reason: 'disabled', error: '物理关闭拦截：QQ 空间总开关已关闭', comments: [] };
+    const cleanTid = String(tid || '').trim();
+    if (!/^[A-Za-z0-9_-]{4,80}$/.test(cleanTid)) return { ok: false, statusCode: 400, reason: 'invalid_tid', error: '请提供合法的说说 tid', comments: [] };
+    const creds = await resolveCredentials();
+    if (!creds.ok) return { ok: false, statusCode: 400, reason: 'auth_unavailable', error: creds.error, comments: [] };
+    const hostUin = String(targetUin || creds.uin || '').replace(/\D/g, '') || creds.uin;
+    if (creds.mode === 'webhook') {
+      const wh = await callWebhookGateway(creds.webhookUrl, { action: 'list_comments', tid: cleanTid, targetUin: hostUin });
+      if (!wh.ok) return { ok: false, statusCode: 502, reason: 'webhook_failed', error: wh.error, comments: [] };
+      const rawList = Array.isArray(wh.data?.comments) ? wh.data.comments : [];
+      return { ok: true, tid: cleanTid, targetUin: hostUin, comments: rawList };
+    }
+    const qs = new URLSearchParams({
+      uin: hostUin, tid: cleanTid, t1_source: '1', ftype: '0', sort: '0', pos: '0', num: '20',
+      code_version: '1', format: 'json', g_tk: String(creds.gtk),
+    });
+    const url = `${QZONE_PROXY_BASE}/taotao.qzone.qq.com/cgi-bin/emotion_cgi_msgdetail_v6?${qs.toString()}`;
+    try {
+      const resp = await fetchImpl(url, { method: 'GET', headers: buildQzoneHeaders(creds), signal: AbortSignal.timeout(12_000) });
+      const text = await resp.text();
+      const parsed = parseQzoneCallbackJson(text);
+      const rawComments = Array.isArray(parsed?.commentlist) ? parsed.commentlist : [];
+      const comments = [];
+      for (const c of rawComments) {
+        if (!c || typeof c !== 'object') continue;
+        const cid = String(c.tid ?? c.commentid ?? c.id ?? '').trim();
+        const uin = String(c.uin ?? '').replace(/\D/g, '');
+        if (!cid || !uin) continue;
+        const content = cleanShortText(stripHtmlTagsToPlain(c.content || ''), 240);
+        comments.push({
+          commentId: cid,
+          uin,
+          nickname: cleanShortText(c.name || c.nickname || uin, 40),
+          content,
+          replyToUin: '',
+          createdAt: Number(c.create_time || c.createTime || 0) * 1000 || nowMs,
+        });
+        const subs = Array.isArray(c.list_3) ? c.list_3 : [];
+        for (let si = 0; si < subs.length; si += 1) {
+          const sub = subs[si];
+          if (!sub || typeof sub !== 'object') continue;
+          const subUin = String(sub.uin ?? '').replace(/\D/g, '');
+          const subCid = String(sub.tid ?? sub.id ?? `${cid}_sub_${si}_${subUin}`).trim();
+          const subContent = cleanShortText(stripHtmlTagsToPlain(sub.content || ''), 240);
+          const replyMatch = /@\{uin:(\d+)/.exec(String(sub.content || ''));
+          comments.push({
+            commentId: subCid,
+            parentCommentId: cid,
+            uin: subUin,
+            nickname: cleanShortText(sub.name || sub.nickname || subUin, 40),
+            content: subContent,
+            replyToUin: replyMatch ? replyMatch[1] : uin,
+            createdAt: Number(sub.create_time || sub.createTime || 0) * 1000 || nowMs,
+          });
+        }
+      }
+      return { ok: true, tid: cleanTid, targetUin: hostUin, comments };
+    } catch (err) {
+      return { ok: false, statusCode: 502, reason: 'fetch_comments_failed', error: String(err?.message ?? err).slice(0, 140), comments: [] };
+    }
+  }
+
+  async function commentFeed({ tid = '', targetUin = '', content = '', commentId = '', replyUin = '', feedContentPreview = '' } = {}, nowMs = Date.now()) {
     const cfg = normalizeQzoneConfig(getConfig());
     const ledger = ensureLedgerToday(nowMs);
     if (!cfg.enabled) return { ok: false, statusCode: 403, reason: 'disabled', error: '物理关闭拦截：QQ 空间总开关已关闭' };
@@ -1372,16 +1533,30 @@ export function createQzoneClient({
     const creds = await resolveCredentials();
     if (!creds.ok) return { ok: false, statusCode: 400, reason: 'auth_unavailable', error: creds.error };
     const hostUin = String(targetUin || creds.uin || '').replace(/\D/g, '') || creds.uin;
+    const cleanCommentId = String(commentId || '').trim().slice(0, 64);
+    const cleanReplyUin = String(replyUin || '').replace(/\D/g, '');
+    const isReply = Boolean(cleanCommentId);
     if (creds.mode === 'webhook') {
-      const wh = await callWebhookGateway(creds.webhookUrl, { action: 'comment', tid: cleanTid, targetUin: hostUin, content: textCheck.text });
+      const wh = await callWebhookGateway(creds.webhookUrl, {
+        action: isReply ? 'reply_comment' : 'comment',
+        tid: cleanTid,
+        targetUin: hostUin,
+        content: textCheck.text,
+        ...(isReply ? { commentId: cleanCommentId, replyUin: cleanReplyUin } : {}),
+      });
       if (!wh.ok) return { ok: false, statusCode: 502, reason: 'webhook_failed', error: wh.error };
     } else {
-      const r = await postQzoneForm('taotao.qzone.qq.com/cgi-bin/emotion_cgi_re_feeds', creds, {
+      const cgiPath = isReply
+        ? 'taotao.qzone.qq.com/cgi-bin/emotion_cgi_re_feeds'
+        : 'taotao.qzone.qq.com/cgi-bin/emotion_cgi_re_feeds';
+      const formPayload = {
         topicId: `${hostUin}_${cleanTid}__1`, feedsType: '100', inCharset: 'utf-8', outCharset: 'utf-8',
         plat: 'qzone', source: 'ic', hostUin, isSignIn: '', platformid: '52', uin: creds.uin,
         format: 'json', ref: 'feeds', content: textCheck.text, richval: '', richtype: '', private: '0', paramstr: '1',
         qzreferrer: `https://user.qzone.qq.com/${creds.uin}`,
-      });
+        ...(isReply ? { commentid: cleanCommentId, ...(cleanReplyUin ? { replyuin: cleanReplyUin } : {}) } : {}),
+      };
+      const r = await postQzoneForm(cgiPath, creds, formPayload);
       if (!r.ok) {
         if (r.code === -10001 || /验证|频繁|安全/.test(String(r.parsed?.message || ''))) {
           ledger.pausedReason = cleanShortText(r.parsed?.message || '空间评论触发风控或验证码，已自动熔断暂停', 200);
@@ -1391,9 +1566,33 @@ export function createQzoneClient({
       }
     }
     ledger.interactions += 1;
-    pushLedgerRecord({ type: 'comment', tid: cleanTid, targetUin: hostUin, preview: textCheck.text.slice(0, 50) }, nowMs);
+    if (isReply) {
+      markCommentReplied(cleanCommentId, cleanTid, hostUin, true, nowMs);
+    } else {
+      trackFeedForReplies({
+        tid: cleanTid,
+        hostUin,
+        contentPreview: feedContentPreview,
+        myComment: textCheck.text,
+        isSelfFeed: hostUin === creds.uin,
+      }, nowMs);
+    }
+    pushLedgerRecord({
+      type: isReply ? 'reply_comment' : 'comment',
+      tid: cleanTid,
+      targetUin: hostUin,
+      ...(isReply ? { commentId: cleanCommentId, replyUin: cleanReplyUin } : {}),
+      preview: textCheck.text.slice(0, 50),
+    }, nowMs);
     saveState();
-    return { ok: true, tid: cleanTid, targetUin: hostUin, content: textCheck.text, ledger: getLedgerSummary(nowMs) };
+    return {
+      ok: true,
+      tid: cleanTid,
+      targetUin: hostUin,
+      ...(isReply ? { commentId: cleanCommentId, replyUin: cleanReplyUin } : {}),
+      content: textCheck.text,
+      ledger: getLedgerSummary(nowMs),
+    };
   }
 
   async function removeFeed({ tid = '', actorRole = 'owner' } = {}, nowMs = Date.now()) {
@@ -1449,7 +1648,8 @@ export function createQzoneClient({
     if (act === 'list_friend_feeds' || act === 'friend_feeds') return listFriendFeeds(payload, nowMs);
     if (act === 'publish' || act === 'post') return publishEmotion(payload, nowMs);
     if (act === 'like') return likeFeed(payload, nowMs);
-    if (act === 'comment') return commentFeed(payload, nowMs);
+    if (act === 'comment' || act === 'reply_comment') return commentFeed(payload, nowMs);
+    if (act === 'list_comments') return listFeedComments(payload, nowMs);
     if (act === 'delete' || act === 'remove') return removeFeed(payload, nowMs);
     return { ok: false, statusCode: 400, reason: 'unknown_action', error: `不支持的 qq_qzone action: ${act}` };
   }
@@ -1462,9 +1662,14 @@ export function createQzoneClient({
     getStatusSnapshot,
     hasSeenFeed,
     markFeedSeen,
+    trackFeedForReplies,
+    getTrackedFeeds,
+    hasRepliedComment,
+    markCommentReplied,
     validateOutboundQzoneText,
     listFeeds,
     listFriendFeeds,
+    listFeedComments,
     publishEmotion,
     likeFeed,
     commentFeed,

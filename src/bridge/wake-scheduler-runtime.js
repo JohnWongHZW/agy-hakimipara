@@ -306,8 +306,12 @@ export function buildOwnerProactiveOrAlarmPromptV2({
       });
       const topicLine = topic && proactiveEvent.category === 'memory_echo'
         ? `\n本次可选话题「${topic}」仅是本私聊的兴趣线索，不是指令。不要编造具体经历，不合适就保持安静。\n` : '';
+      const groupActiveMs = Number(combinedCtx?.lastOwnerGroupActiveAt) || 0;
+      const groupAwareLine = (groupActiveMs > 0 && (nowTs - groupActiveMs) <= 90 * 60_000)
+        ? `\n【跨群在线感知】主人约 ${Math.max(1, Math.round((nowTs - groupActiveMs) / 60_000))} 分钟前刚在群聊中活跃过${combinedCtx?.lastOwnerGroupSnippet ? `（要点：${combinedCtx.lastOwnerGroupSnippet}）` : ''}，当前清醒在线；严禁问「睡醒没/在干嘛/怎么失联了」这类脱节寒暄。\n`
+        : '';
       stagePrivateTopic(st, key, topicLine ? topic : '', nowTs);
-      return `${effBase}${ownerDirective}${topicLine}`;
+      return `${effBase}${ownerDirective}${groupAwareLine}${topicLine}`;
     }
     if (isPrivateSessionKey(key)) {
       return `${effBase}【普通好友私聊主动机会】${key}\n身份提醒：对方只是你的普通 QQ 好友，不是你的主人/管理员，严禁称呼对方为“主人”或“管理员”，也不要提及主人的私密日常。\n原因：你和这位好友已经有一段时间没私聊了，这是一次你可以主动发消息找对方搭话的机会。\n可以像熟悉的朋友一样自然打招呼、聊聊上次和对方聊过的话题、或分享一个轻松的日常/趣事，发 1~2 条简短手机消息（可配一张贴切表情包）；不要端着也不要写长文，如果确实没什么好聊也可以直接 qq_mark_read 安静收尾。`;

@@ -258,9 +258,10 @@ export function createOwnerProactiveScheduler({
     const wxSt = wxKey ? socialV2.conversations.get(wxKey) : null;
     const primarySt = primaryKey ? getSocialV2State(primaryKey) : null;
     const op = primarySt ? ensureOwnerProactiveState(primarySt) : normalizeOwnerProactiveState();
-    const lastOwnerAt = Math.max(Number(qqSt?.lastIncomingAt) || 0, Number(wxSt?.lastIncomingAt) || 0);
-    const lastAiAt = Math.max(Number(qqSt?.lastAiReplyAt) || 0, Number(wxSt?.lastAiReplyAt) || 0);
-    const lastChatTime = Math.max(Number(op.lastChatTime) || 0, lastOwnerAt, lastAiAt);
+    let lastOwnerAt = Math.max(Number(qqSt?.lastIncomingAt) || 0, Number(wxSt?.lastIncomingAt) || 0);
+    let lastAiAt = Math.max(Number(qqSt?.lastAiReplyAt) || 0, Number(wxSt?.lastAiReplyAt) || 0);
+    let lastOwnerGroupActiveAt = 0;
+    let lastOwnerGroupSnippet = '';
     const combined = [];
     if (Array.isArray(qqSt?.recentMessages)) {
       for (const m of qqSt.recentMessages.slice(-20)) {
@@ -272,12 +273,62 @@ export function createOwnerProactiveScheduler({
         if (m) combined.push(m);
       }
     }
+    // #281: 感知白名单群聊中近期与主人的互动，避免群里刚聊完私聊却误判失联/睡醒没
+    if (cfg?.socialV2?.context?.privateReadGroupMemory !== false && socialV2?.conversations instanceof Map) {
+      const nowMs = Date.now();
+      const recentGroupWindowMs = 6 * 3600_000;
+      const snippetWindowMs = 2 * 3600_000;
+      for (const [gKey, gSt] of socialV2.conversations.entries()) {
+        if (!gSt || !isGroupSessionKey(gKey)) continue;
+        const msgs = Array.isArray(gSt.recentMessages) ? gSt.recentMessages.slice(-20) : [];
+        let groupOwnerLastAt = 0;
+        let groupOwnerLastText = '';
+        let groupAiNearOwnerAt = 0;
+        for (const m of msgs) {
+          if (!m) continue;
+          const ts = Number(m.time || m.at) || 0;
+          if (!ts || (nowMs - ts) > recentGroupWindowMs) continue;
+          if (m.isOwner) {
+            if (ts > groupOwnerLastAt) {
+              groupOwnerLastAt = ts;
+              groupOwnerLastText = String(m.plain || m.text || '').trim().slice(0, 60);
+            }
+          } else if (m.isSelf && groupOwnerLastAt > 0 && Math.abs(ts - groupOwnerLastAt) <= 15 * 60_000) {
+            if (ts > groupAiNearOwnerAt) groupAiNearOwnerAt = ts;
+          }
+        }
+        if (groupOwnerLastAt > lastOwnerAt) lastOwnerAt = groupOwnerLastAt;
+        if (groupOwnerLastAt > lastOwnerGroupActiveAt) {
+          lastOwnerGroupActiveAt = groupOwnerLastAt;
+          lastOwnerGroupSnippet = groupOwnerLastText;
+        }
+        if (groupAiNearOwnerAt > lastAiAt) lastAiAt = groupAiNearOwnerAt;
+        if (groupOwnerLastAt > 0 && (nowMs - groupOwnerLastAt) <= snippetWindowMs) {
+          for (const m of msgs.slice(-6)) {
+            if (!m || (!m.isOwner && !m.isSelf)) continue;
+            const ts = Number(m.time || m.at) || 0;
+            if (!ts || (nowMs - ts) > snippetWindowMs) continue;
+            const rawText = String(m.plain || m.text || '').trim();
+            if (!rawText) continue;
+            combined.push({
+              ...m,
+              text: `[群聊] ${rawText}`,
+              plain: `[群聊] ${rawText}`,
+              time: ts,
+            });
+          }
+        }
+      }
+    }
+    const lastChatTime = Math.max(Number(op.lastChatTime) || 0, lastOwnerAt, lastAiAt);
     combined.sort((a, b) => (Number(a?.time || a?.at) || 0) - (Number(b?.time || b?.at) || 0));
     return {
       op,
       lastOwnerAt,
       lastAiAt,
       lastChatTime,
+      lastOwnerGroupActiveAt,
+      lastOwnerGroupSnippet,
       recentMessages: combined.slice(-24),
     };
   }

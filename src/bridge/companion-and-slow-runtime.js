@@ -998,7 +998,7 @@ export function createCompanionAndSlowRuntime({
       if (decision === 'comment' && commentText) {
         const check = qzoneClient.validateOutboundQzoneText(commentText, 140);
         if (check.ok && qzoneClient.getLedgerSummary(nowMs).interactions < qCfg.dailyInteractLimit) {
-          const cmtOut = await qzoneClient.commentFeed({ tid: feed.tid, targetUin: feed.uin, content: check.text }, nowMs);
+          const cmtOut = await qzoneClient.commentFeed({ tid: feed.tid, targetUin: feed.uin, content: check.text, feedContentPreview: feed.content || '' }, nowMs);
           if (cmtOut?.ok) {
             commented += 1;
             actions.push({ type: 'comment', tid: feed.tid, uin: feed.uin, nickname: feed.nickname || '', content: check.text });
@@ -1026,7 +1026,86 @@ export function createCompanionAndSlowRuntime({
       }
     }
 
-    return { ok: true, inspected, liked, commented, actions, ledger: qzoneClient.getLedgerSummary(nowMs) };
+    // #280: 追踪近期互动动态的新评论并进行有限轮次楼中楼二次回复（默认关闭，零额外请求）
+    let repliedComments = 0;
+    if (
+      qCfg.replyToCommentsEnabled === true
+      && !qzoneClient.getLedgerSummary(nowMs).pausedReason
+      && qzoneClient.getLedgerSummary(nowMs).interactions < qCfg.dailyInteractLimit
+      && typeof qzoneClient.getTrackedFeeds === 'function'
+      && typeof qzoneClient.listFeedComments === 'function'
+    ) {
+      const selfUinStr = String(getSelfUserId?.() || '').replace(/\D/g, '');
+      const tracked = qzoneClient.getTrackedFeeds(nowMs)
+        .filter((item) => (Number(item.replyCount) || 0) < qCfg.maxRepliesPerFeed)
+        .slice(-5);
+      for (const item of tracked) {
+        if (qzoneClient.getLedgerSummary(nowMs).pausedReason) break;
+        if (qzoneClient.getLedgerSummary(nowMs).interactions >= qCfg.dailyInteractLimit) break;
+        const cmtRes = await qzoneClient.listFeedComments({ tid: item.tid, targetUin: item.hostUin }, nowMs).catch(() => null);
+        if (!cmtRes?.ok || !Array.isArray(cmtRes.comments) || cmtRes.comments.length === 0) continue;
+        let feedReplies = Number(item.replyCount) || 0;
+        for (const cmt of cmtRes.comments) {
+          if (feedReplies >= qCfg.maxRepliesPerFeed) break;
+          if (qzoneClient.getLedgerSummary(nowMs).interactions >= qCfg.dailyInteractLimit) break;
+          const cid = String(cmt?.commentId || '').trim();
+          const cUin = String(cmt?.uin || '').replace(/\D/g, '');
+          if (!cid || !cUin || (selfUinStr && cUin === selfUinStr)) continue;
+          if (qzoneClient.hasRepliedComment?.(cid, nowMs)) continue;
+          const targetsSelf = item.isSelfFeed || (selfUinStr && String(cmt.replyToUin || '').replace(/\D/g, '') === selfUinStr);
+          if (!targetsSelf) continue;
+          if (!isQzoneFriendAllowed(cUin, qCfg, selfUinStr)) continue;
+          const cText = String(cmt.content || '').trim();
+          if (!cText) {
+            qzoneClient.markCommentReplied?.(cid, item.tid, item.hostUin, false, nowMs);
+            continue;
+          }
+          let replyDecision = 'skip';
+          let replyText = '';
+          if (semanticAux?.isEnabled?.()) {
+            const sys = [
+              `你是「${roleName}」，正在查看 QQ 空间动态的新评论/楼中楼回复。`,
+              '严格返回 JSON：{"decision":"skip|reply","reply":"若回复写1句4~45字自然口语，否则空串"}。',
+              '原则：对纯附和/自然收尾（如“哈哈”“确实”“好耶”“666”）一律返回 skip 避免尬聊；值得接话时再回复，绝不提及私聊秘密。',
+            ].join('\n');
+            const usr = `原说说：${item.contentPreview || '(动态)'}\n我之前的评论：${item.myComment || '(本人发的说说)'}\n好友「${cmt.nickname || cUin}」新回复：${cText}`;
+            const judged = await semanticAux.chatJson({ systemPrompt: sys, userPrompt: usr, timeoutMs: 20_000 }).catch(() => null);
+            if (String(judged?.decision || '').trim().toLowerCase() === 'reply') {
+              replyDecision = 'reply';
+              replyText = String(judged?.reply || '').trim().slice(0, 60);
+            }
+          }
+          if (replyDecision !== 'reply' || !replyText) {
+            qzoneClient.markCommentReplied?.(cid, item.tid, item.hostUin, false, nowMs);
+            continue;
+          }
+          const check = qzoneClient.validateOutboundQzoneText(replyText, 120);
+          if (!check.ok) {
+            qzoneClient.markCommentReplied?.(cid, item.tid, item.hostUin, false, nowMs);
+            continue;
+          }
+          const repOut = await qzoneClient.commentFeed({
+            tid: item.tid,
+            targetUin: item.hostUin,
+            content: check.text,
+            commentId: cmt.parentCommentId || cid,
+            replyUin: cUin,
+          }, nowMs);
+          if (repOut?.ok) {
+            if (cmt.parentCommentId && cmt.parentCommentId !== cid) {
+              qzoneClient.markCommentReplied?.(cid, item.tid, item.hostUin, false, nowMs);
+            }
+            feedReplies += 1;
+            repliedComments += 1;
+            actions.push({ type: 'reply_comment', tid: item.tid, uin: cUin, commentId: cid, content: check.text });
+          } else if (repOut?.paused) {
+            break;
+          }
+        }
+      }
+    }
+
+    return { ok: true, inspected, liked, commented, repliedComments, actions, ledger: qzoneClient.getLedgerSummary(nowMs) };
   }
   qzoneClient.runAutonomousBrowse = runAutonomousQzoneBrowse;
 
