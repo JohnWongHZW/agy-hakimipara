@@ -287,6 +287,24 @@ test('Issue #280: QQ 空间支持楼中楼回复参数、追踪近期互动说�
     assert.equal(webhookCalls[1].replyUin, '10002');
     assert.equal(client.hasRepliedComment('cmt_99'), true);
     assert.equal(client.getTrackedFeeds()[0].replyCount, 1);
+
+    // 3) 控制台前端面板暴露 replyToCommentsEnabled 开关与 maxRepliesPerFeed 输入框，并分别验证回填、提交与自动保存绑定
+    const socialHtml = fs.readFileSync(new URL('../public/partials/07-social-engine.html', import.meta.url), 'utf8');
+    const addonsJs = fs.readFileSync(new URL('../public/views/social-v2-addons.js', import.meta.url), 'utf8');
+    const runtimeJs = fs.readFileSync(new URL('../src/bridge/companion-and-slow-runtime.js', import.meta.url), 'utf8');
+    assert.ok(socialHtml.includes('id="qzReplyToCommentsEnabled"'), 'QQ 空间面板应包含楼中楼二次回复开关');
+    assert.ok(socialHtml.includes('id="qzMaxRepliesPerFeed"'), 'QQ 空间面板应包含单条动态二次回复上限输入框');
+    assert.ok(addonsJs.includes("setChk('qzReplyToCommentsEnabled', cfg.replyToCommentsEnabled === true)"), 'renderQzoneSnapshot 应回填 replyToCommentsEnabled');
+    assert.ok(addonsJs.includes("setVal('qzMaxRepliesPerFeed', cfg.maxRepliesPerFeed ?? 2)"), 'renderQzoneSnapshot 应回填 maxRepliesPerFeed');
+    assert.ok(addonsJs.includes("replyToCommentsEnabled: Boolean(document.getElementById('qzReplyToCommentsEnabled')?.checked)"), 'saveQzoneConfigFromUi 应提交 replyToCommentsEnabled');
+    assert.ok(addonsJs.includes('maxRepliesPerFeed: maxRepliesRaw ==='), 'saveQzoneConfigFromUi 应提交 maxRepliesPerFeed');
+    const autoSaveListMatch = addonsJs.match(/for\s*\(const id of \[([^\]]*'qzEnabled'[^\]]*)\]\)/);
+    assert.ok(autoSaveListMatch, '应存在 QQ 空间自动保存监听列表');
+    assert.ok(autoSaveListMatch[1].includes("'qzReplyToCommentsEnabled'"), '自动保存监听列表应包含 qzReplyToCommentsEnabled');
+    assert.ok(autoSaveListMatch[1].includes("'qzMaxRepliesPerFeed'"), '自动保存监听列表应包含 qzMaxRepliesPerFeed');
+    assert.ok(runtimeJs.includes('candidates.length === 0 && qCfg.replyToCommentsEnabled !== true'), '无新好友动态时若已开启二次回复，不应提前跳过追踪评论检查');
+    assert.equal(runtimeJs.includes('semanticAux?.isEnabled?.()'), false, '不应使用不存在的 semanticAux.isEnabled() 方法');
+    assert.ok(runtimeJs.includes("!auxReady || typeof semanticAux?.chatJson !== 'function'"), '应基于 auxReady 与 chatJson 判断模型就绪并在未就绪时保留重试');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

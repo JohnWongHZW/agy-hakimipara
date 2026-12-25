@@ -1255,6 +1255,7 @@ void refreshIdiomAnalyzerRecords();
 // ── QQ 空间物理级分组热插拔面板控制 ──────────────────────────────────────────
 let __qzFormHydrated = false;
 let __qzCookieDirty = false;
+let __qzEditSeq = 0;
 function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
   const cfg = data.config || {};
   const cred = data.credential || {};
@@ -1294,6 +1295,7 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
       setVal('qzPostImageMode', cfg.postImageMode || (cfg.linkStudioSelfie === false ? 'none' : 'dynamic'));
       setChk('qzAutoBrowseEnabled', cfg.autoBrowseEnabled === true);
       setChk('qzRecordSightings', cfg.recordSightingsToSharedMemory !== false);
+      setChk('qzReplyToCommentsEnabled', cfg.replyToCommentsEnabled === true);
       setVal('qzCookieMode', cfg.cookieMode || 'onebot');
       setVal('qzDailyPostLimit', cfg.dailyPostLimit ?? 3);
       setVal('qzMinPostIntervalMin', cfg.minPostIntervalMin ?? 30);
@@ -1306,6 +1308,7 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
       setVal('qzBrowseMinIntervalMin', cfg.browseMinIntervalMin ?? 30);
       setVal('qzBrowseMaxIntervalMin', cfg.browseMaxIntervalMin ?? 90);
       setVal('qzBrowseBatchSize', cfg.browseBatchSize ?? 5);
+      setVal('qzMaxRepliesPerFeed', cfg.maxRepliesPerFeed ?? 2);
       setVal('qzFriendWhitelist', Array.isArray(cfg.friendWhitelist) ? cfg.friendWhitelist.join(', ') : (cfg.friendWhitelist || ''));
       setVal('qzFriendBlacklist', Array.isArray(cfg.friendBlacklist) ? cfg.friendBlacklist.join(', ') : (cfg.friendBlacklist || ''));
       setVal('qzManualCookie', cfg.manualCookie || '');
@@ -1319,9 +1322,10 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
 }
 
 async function loadQzoneStatus({ fillForm = false, verify = false } = {}) {
+  const editSeq = __qzEditSeq;
   try {
     const r = await api('/api/qzone/status' + (verify ? '?verify=1' : ''));
-    if (r?.ok) renderQzoneSnapshot(r, { fillForm });
+    if (r?.ok) renderQzoneSnapshot(r, { fillForm: Boolean(fillForm && editSeq === __qzEditSeq) });
   } catch {}
 }
 
@@ -1333,8 +1337,10 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
   const saveBtn = document.getElementById('qzSaveConfigBtn');
   if (saveBtn) saveBtn.disabled = true;
   const msgEl = document.getElementById('qzStatusMsg');
+  const editSeq = __qzEditSeq;
   try {
     const manualVal = document.getElementById('qzManualCookie')?.value ?? '';
+    const maxRepliesRaw = document.getElementById('qzMaxRepliesPerFeed')?.value;
     const payload = {
       enabled: Boolean(document.getElementById('qzEnabled')?.checked),
       allowAutoSchedulePost: Boolean(document.getElementById('qzAllowAutoSchedulePost')?.checked),
@@ -1342,6 +1348,7 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
       postImageMode: document.getElementById('qzPostImageMode')?.value || 'dynamic',
       autoBrowseEnabled: Boolean(document.getElementById('qzAutoBrowseEnabled')?.checked),
       recordSightingsToSharedMemory: Boolean(document.getElementById('qzRecordSightings')?.checked),
+      replyToCommentsEnabled: Boolean(document.getElementById('qzReplyToCommentsEnabled')?.checked),
       cookieMode: document.getElementById('qzCookieMode')?.value || 'onebot',
       dailyPostLimit: Number(document.getElementById('qzDailyPostLimit')?.value ?? 3),
       minPostIntervalMin: Number(document.getElementById('qzMinPostIntervalMin')?.value ?? 30),
@@ -1354,6 +1361,7 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
       browseMinIntervalMin: Number(document.getElementById('qzBrowseMinIntervalMin')?.value ?? 30),
       browseMaxIntervalMin: Number(document.getElementById('qzBrowseMaxIntervalMin')?.value ?? 90),
       browseBatchSize: Number(document.getElementById('qzBrowseBatchSize')?.value ?? 5),
+      maxRepliesPerFeed: maxRepliesRaw === '' || maxRepliesRaw === undefined ? 2 : Number(maxRepliesRaw),
       friendWhitelist: document.getElementById('qzFriendWhitelist')?.value?.trim() || '',
       friendBlacklist: document.getElementById('qzFriendBlacklist')?.value?.trim() || '',
       webhookUrl: document.getElementById('qzWebhookUrl')?.value?.trim() || '',
@@ -1363,7 +1371,7 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
     }
     const r = await api('/api/qzone/config', 'POST', { config: payload });
     if (!r?.ok) throw new Error(r?.error || '保存失败');
-    renderQzoneSnapshot(r, { fillForm: true });
+    renderQzoneSnapshot(r, { fillForm: editSeq === __qzEditSeq });
     const refreshNote = r.mcpRefreshed ? '（MCP 热插拔已刷新）' : '';
     if (msgEl) { msgEl.textContent = `✅ 已自动保存${refreshNote}`; msgEl.className = 'meta ok'; }
     if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
@@ -1385,11 +1393,12 @@ document.getElementById('qzSaveConfigBtn')?.addEventListener('click', function (
   if (__qzAutoSaveTimer) { clearTimeout(__qzAutoSaveTimer); __qzAutoSaveTimer = null; }
   void saveQzoneConfigFromUi({ silentToast: false });
 });
-for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 'qzPostImageMode', 'qzAutoBrowseEnabled', 'qzRecordSightings', 'qzCookieMode', 'qzDailyPostLimit', 'qzMinPostIntervalMin', 'qzDailyInteractLimit', 'qzAutoPostHour', 'qzFriendFilterMode', 'qzInteractStrategy', 'qzCommentProbability', 'qzBrowseActiveHours', 'qzBrowseMinIntervalMin', 'qzBrowseMaxIntervalMin', 'qzBrowseBatchSize', 'qzFriendWhitelist', 'qzFriendBlacklist', 'qzManualCookie', 'qzWebhookUrl']) {
+for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 'qzPostImageMode', 'qzAutoBrowseEnabled', 'qzRecordSightings', 'qzReplyToCommentsEnabled', 'qzCookieMode', 'qzDailyPostLimit', 'qzMinPostIntervalMin', 'qzDailyInteractLimit', 'qzAutoPostHour', 'qzFriendFilterMode', 'qzInteractStrategy', 'qzCommentProbability', 'qzBrowseActiveHours', 'qzBrowseMinIntervalMin', 'qzBrowseMaxIntervalMin', 'qzBrowseBatchSize', 'qzMaxRepliesPerFeed', 'qzFriendWhitelist', 'qzFriendBlacklist', 'qzManualCookie', 'qzWebhookUrl']) {
   document.getElementById(id)?.addEventListener('change', (ev) => {
     if (ev) ev.__v2AutoSaveHandled = true;
     if (typeof window !== 'undefined' && (window.__qzHydratingForm || window.__v2HydratingForm)) return;
     if (!__qzFormHydrated || document.getElementById('section-v2-qzone')?.hidden) return;
+    __qzEditSeq += 1;
     if (id === 'qzLinkStudioSelfie') {
       const modeEl = document.getElementById('qzPostImageMode');
       const chkEl = document.getElementById('qzLinkStudioSelfie');

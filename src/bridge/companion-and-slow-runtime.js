@@ -931,8 +931,8 @@ export function createCompanionAndSlowRuntime({
     const candidates = (Array.isArray(feedRes.feeds) ? feedRes.feeds : []).filter(
       (f) => f && f.tid && f.uin && isQzoneFriendAllowed(f.uin, qCfg, feedRes.selfUin) && !qzoneClient.hasSeenFeed(f.tid, f.uin, nowMs),
     );
-    if (candidates.length === 0) {
-      return { ok: true, inspected: 0, liked: 0, commented: 0, actions: [], ledger: qzoneClient.getLedgerSummary(nowMs) };
+    if (candidates.length === 0 && qCfg.replyToCommentsEnabled !== true) {
+      return { ok: true, inspected: 0, liked: 0, commented: 0, repliedComments: 0, actions: [], ledger: qzoneClient.getLedgerSummary(nowMs) };
     }
 
     const roleName = String(readRoleState()?.role || getSelfDisplayName() || '哈基米').trim() || '哈基米';
@@ -1060,20 +1060,24 @@ export function createCompanionAndSlowRuntime({
             qzoneClient.markCommentReplied?.(cid, item.tid, item.hostUin, false, nowMs);
             continue;
           }
+          if (!auxReady || typeof semanticAux?.chatJson !== 'function') {
+            continue;
+          }
           let replyDecision = 'skip';
           let replyText = '';
-          if (semanticAux?.isEnabled?.()) {
-            const sys = [
-              `你是「${roleName}」，正在查看 QQ 空间动态的新评论/楼中楼回复。`,
-              '严格返回 JSON：{"decision":"skip|reply","reply":"若回复写1句4~45字自然口语，否则空串"}。',
-              '原则：对纯附和/自然收尾（如“哈哈”“确实”“好耶”“666”）一律返回 skip 避免尬聊；值得接话时再回复，绝不提及私聊秘密。',
-            ].join('\n');
-            const usr = `原说说：${item.contentPreview || '(动态)'}\n我之前的评论：${item.myComment || '(本人发的说说)'}\n好友「${cmt.nickname || cUin}」新回复：${cText}`;
-            const judged = await semanticAux.chatJson({ systemPrompt: sys, userPrompt: usr, timeoutMs: 20_000 }).catch(() => null);
-            if (String(judged?.decision || '').trim().toLowerCase() === 'reply') {
-              replyDecision = 'reply';
-              replyText = String(judged?.reply || '').trim().slice(0, 60);
-            }
+          const sys = [
+            `你是「${roleName}」，正在查看 QQ 空间动态的新评论/楼中楼回复。`,
+            '严格返回 JSON：{"decision":"skip|reply","reply":"若回复写1句4~45字自然口语，否则空串"}。',
+            '原则：对纯附和/自然收尾（如“哈哈”“确实”“好耶”“666”）一律返回 skip 避免尬聊；值得接话时再回复，绝不提及私聊秘密。',
+          ].join('\n');
+          const usr = `原说说：${item.contentPreview || '(动态)'}\n我之前的评论：${item.myComment || '(本人发的说说)'}\n好友「${cmt.nickname || cUin}」新回复：${cText}`;
+          const judged = await semanticAux.chatJson({ systemPrompt: sys, userPrompt: usr, timeoutMs: 20_000 }).catch(() => null);
+          if (!judged || typeof judged !== 'object') {
+            continue;
+          }
+          if (String(judged.decision || '').trim().toLowerCase() === 'reply') {
+            replyDecision = 'reply';
+            replyText = String(judged.reply || '').trim().slice(0, 60);
           }
           if (replyDecision !== 'reply' || !replyText) {
             qzoneClient.markCommentReplied?.(cid, item.tid, item.hostUin, false, nowMs);
