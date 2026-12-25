@@ -212,9 +212,12 @@ export function createMediaAndVoiceActions(deps) {
     const display = label || `[语音 ${sent.detail}]`;
     const nowVoice = Date.now();
     const activeScopeId = ownerContext?.isTargetKey?.(key) ? ownerContext.getActiveScopeId(key) : '';
+    const selfAfterSeq = Math.max(Number(st.lastReadSeq) || 0, Number(st.seq) || 0);
     const entry = {
       messageId: sent.messageId ? String(sent.messageId) : null,
       ...(activeScopeId ? { scopeId: activeScopeId } : {}),
+      afterSeq: selfAfterSeq,
+      deliveryMode: 'voice',
       sender: '我',
       text: truncateText(display, 200),
       plain: truncateText(display, 200),
@@ -226,6 +229,7 @@ export function createMediaAndVoiceActions(deps) {
       at: nowVoice,
     };
     st.recentMessages.push(entry);
+    st.lastDeliveryFeedback = { mode: 'voice', at: nowVoice };
     if (st.recentMessages.length > 200) st.recentMessages = st.recentMessages.slice(-200);
     st.lastAiReplyAt = entry.at;
     st.lastActionAt = entry.at;

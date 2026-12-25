@@ -179,6 +179,20 @@ function runUnitTests() {
   assert.ok(dirQuotedImg.includes('1366201776'), '引用求真指令必须标明被引用 messageId');
   assert.ok(dirQuotedImg.includes('798750295'), '引用求真指令必须标明关联媒体 messageId');
   assert.ok(!dirQuotedImg.includes('unrelated-fwd-999'), '引用图片求真时严禁混入未读队列其他楼层的合并转发 ID');
+
+  // 零写安全省流模式：基米求真指令不再诱导调用 qq_send_message / qq_mark_read
+  const dirRoManual = buildFactCheckDirective({ mode: 'manual', enforceTextReadOnly: true, fastTagEnabled: true });
+  assert.ok(dirRoManual.includes('<cat-reply'), '零写模式主动求真必须引导输出 <cat-reply>');
+  assert.ok(dirRoManual.includes('严禁调用 qq_send_message'), '零写模式主动求真必须明确禁止 qq_send_message');
+  const dirRoAuto = buildFactCheckDirective({ mode: 'auto', enforceTextReadOnly: true, fastTagEnabled: true });
+  assert.ok(dirRoAuto.includes('<cat-silent'), '零写模式自动嗅探必须引导输出 <cat-silent/>');
+
+  // TTS 语音/文字割裂修复与 qq_get_message_images 零写兼容静态契约
+  const snapSrc = fs.readFileSync(path.join(process.cwd(), 'src/bridge/social-v2-snapshot-and-notices.js'), 'utf8');
+  assert.ok(snapSrc.includes('m.isSelf === true && Number.isSafeInteger(m.afterSeq) && m.afterSeq >= minRecentAfterSeq'), 'promptDiet 续聊下必须保留自发 [语音]/文字记录');
+  assert.ok(snapSrc.includes('packet.lastSelfDelivery'), '快照必须透传上轮实际语音/降级投递形态');
+  const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src/mcp-onebot-safe.js'), 'utf8');
+  assert.ok(!mcpSrc.includes('看完图后可直接调 qq_send_message('), 'qq_get_message_images 不再在群聊零写模式下硬编码诱导调用 qq_send_message');
 }
 
 async function runStoreAndRoutesTests() {

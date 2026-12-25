@@ -232,6 +232,8 @@ export function buildFactCheckDirective({
   forwardIds = [],
   hasMedia = false,
   quotedTarget = null,
+  enforceTextReadOnly = false,
+  fastTagEnabled = false,
 } = {}) {
   const isAuto = mode === 'auto';
   const hasExplicitQuote = Boolean(quotedTarget && typeof quotedTarget === 'object');
@@ -291,7 +293,19 @@ export function buildFactCheckDirective({
     '   🐾 猫猫锐评：<结合当前角色卡人设顺嘴吐槽或提醒一句>',
   ];
 
-  if (isAuto) {
+  if (enforceTextReadOnly) {
+    if (isAuto) {
+      steps.push('4. 反杠精铁律（零写安全省流模式）：当前为自动静默嗅探且禁止调用 qq_send_message / qq_mark_read——只有在查证后确凿属于「❌ 谣言 / ⚠️ 夸大/断章取义 / 🕒 旧闻翻炒」时才输出 `<cat-reply seq="快照readThroughSeq">辟谣内容</cat-reply>`；若内容属实或暂无定论，直接输出 `<cat-silent seq="快照readThroughSeq"/>` 闭嘴潜水！');
+    } else {
+      steps.push('4. 主动求真收尾（零写安全省流模式）：无论属于五档中的哪一档，查证后都直接输出 `<cat-reply seq="快照readThroughSeq">求真答复</cat-reply>` 给出清晰答复（严禁调用 qq_send_message）。');
+    }
+  } else if (fastTagEnabled) {
+    if (isAuto) {
+      steps.push('4. 反杠精铁律：当前为自动静默嗅探模式——只有在查证后确凿属于「❌ 谣言 / ⚠️ 夸大/断章取义 / 🕒 旧闻翻炒」时才输出 `<cat-reply seq="快照readThroughSeq">辟谣内容</cat-reply>`（或调 qq_send_message）辟谣；若内容属实或暂无定论，直接输出 `<cat-silent seq="快照readThroughSeq"/>` 闭嘴潜水！');
+    } else {
+      steps.push('4. 主动求真收尾：无论属于五档中的哪一档，查证后优先直接输出 `<cat-reply seq="快照readThroughSeq">求真答复</cat-reply>`（或通过 qq_send_message(throughSeq=快照readThroughSeq)）给出清晰答复。');
+    }
+  } else if (isAuto) {
     steps.push('4. 反杠精铁律：当前为自动静默嗅探模式——只有在查证后确凿属于「❌ 谣言 / ⚠️ 夸大/断章取义 / 🕒 旧闻翻炒」时才调用 qq_send_message 辟谣；若内容属实或暂无定论，直接调用 qq_mark_read 闭嘴潜水！');
   } else {
     steps.push('4. 主动求真收尾：无论属于五档中的哪一档，查证后都通过 qq_send_message(throughSeq=快照readThroughSeq) 给出清晰答复。');

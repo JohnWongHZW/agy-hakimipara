@@ -1398,7 +1398,11 @@ if (cfg.socialV2?.tools?.getImages !== false) {
             const unreadLines = data.latestUnread
               .map((u) => `[seq=${u.seq ?? '?'}] ${u.sender || '群友'}: ${u.text || ''}`)
               .join('\n');
-            headerText += `\n\n【顺带最新未读 (${data.unreadCount ?? data.latestUnread.length} 条, readThroughSeq=${data.readThroughSeq ?? '?'})】\n${unreadLines}\n看完图后可直接调 qq_send_message(key, token, messages, throughSeq=${data.readThroughSeq ?? '?'}) 一步回复收尾，无需再调 qq_get_unread_messages。`;
+            const seqVal = data.readThroughSeq ?? '?';
+            const replyHint = /(?:^|:)group:/i.test(String(key || ''))
+              ? `看完图后请按本轮发消息规矩回复（零写省流模式直接输出 <cat-reply seq="${seqVal}">回复内容</cat-reply>，严禁调用 qq_send_message；非零写模式可带 throughSeq=${seqVal} 回复），无需再调 qq_get_unread_messages。`
+              : `看完图后可直接输出 <cat-reply seq="${seqVal}">回复内容</cat-reply> 或按本轮发消息规矩带 throughSeq=${seqVal} 回复收尾，无需再调 qq_get_unread_messages。`;
+            headerText += `\n\n【顺带最新未读 (${data.unreadCount ?? data.latestUnread.length} 条, readThroughSeq=${seqVal})】\n${unreadLines}\n${replyHint}`;
           }
           content.unshift({ type: 'text', text: headerText });
         }
