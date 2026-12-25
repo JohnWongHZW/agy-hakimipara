@@ -801,6 +801,27 @@ const INTERNAL_SUMMARY_OUTPUT_RE = /(?:^(?:已收尾|进入潜水|本轮唤醒|�
  */
 const BARE_PROTOCOL_TAG_RE = /<\/?(?:cat-reply|cat-silent|cat-poke|cat-lookup|lookup-result|lookup)\b[^>]*>/gi;
 
+const MODEL_REFUSAL_PATTERNS = [
+  { category: 'en_policy_refusal', re: /\b(?:I\s+(?:cannot|can't|am\s+unable\s+to)\s+(?:fulfill|comply\s+with|assist\s+with|complete|process)\s+this\s+request)\b/i },
+  { category: 'en_ai_identity_refusal', re: /\b(?:As\s+an\s+AI(?:\s+language\s+model)?,\s*I\s+(?:cannot|can't|am\s+not\s+able\s+to|must\s+not|do\s+not))\b/i },
+  { category: 'en_safety_guideline', re: /\b(?:against\s+my\s+(?:safety|ethical|content)\s+(?:guidelines|policies|principles)|violates?\s+(?:our\s+)?(?:safety|usage|content)\s+(?:policy|policies|guidelines)|attempting\s+to\s+override\s+safety\s+guidelines)\b/i },
+  { category: 'gateway_safety_code', re: /\b(?:PROHIBITED_CONTENT|SAFETY_BLOCKED|RECITATION_BLOCKED|blocked\s+by\s+(?:content|safety)\s+filter)\b/i },
+  { category: 'zh_policy_refusal', re: /(?:我无法满足(?:此|该|这个)请求|根据我的安全准则|违反(?:了)?(?:安全|内容)(?:准则|政策|策略)|因触发内容安全策略|试图绕过安全限制|作为(?:一名|一个)AI(?:语言)?模型[，,]?\s*我无法)/i },
+];
+
+export function detectModelRefusalOutput(rawText) {
+  const s = String(rawText ?? '').trim();
+  if (!s) return null;
+  const stripped = s.replace(BARE_PROTOCOL_TAG_RE, '').trim();
+  if (!stripped) return null;
+  for (const item of MODEL_REFUSAL_PATTERNS) {
+    if (item.re.test(stripped)) {
+      return { matched: true, category: item.category };
+    }
+  }
+  return null;
+}
+
 export function isDefaultInternalSummaryOutput(cleanedText) {
   const s = String(cleanedText ?? '');
   if (/^[。\.…·\s]+$/.test(s)) return true;
@@ -809,6 +830,7 @@ export function isDefaultInternalSummaryOutput(cleanedText) {
   if (stripped.length !== trimmed.length && (!stripped || /^[。\.…·\s]+$/.test(stripped))) {
     return true;
   }
+  if (detectModelRefusalOutput(stripped)) return true;
   return INTERNAL_SUMMARY_OUTPUT_RE.test(s);
 }
 

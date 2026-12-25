@@ -359,6 +359,11 @@ export const DEFAULT_SMART_CHIME_CONFIG = Object.freeze({
   burstMaxReplies: 10,
   burstWindowSec: 120,
   noOwnerStreakBrake: 6,
+  noOwnerBrakeWindowSec: 3600,
+  followUpWindowSec: 180,
+  followUpCooldownSec: 4,
+  followUpBoostProb: 0.75,
+  followUpRelevanceDiscount: 0.5,
   autoVoiceMaxChars: 60,
   autoVoiceTimeoutMs: 4800,
   nightQuietStartHour: 1,
@@ -405,6 +410,11 @@ export function normalizeSmartChimeConfig(raw = {}, base = DEFAULT_SMART_CHIME_C
     burstMaxReplies: clampIntSC(r.burstMaxReplies ?? b.burstMaxReplies, 0, 200, DEFAULT_SMART_CHIME_CONFIG.burstMaxReplies),
     burstWindowSec: clampIntSC(r.burstWindowSec ?? b.burstWindowSec, 10, 3600, DEFAULT_SMART_CHIME_CONFIG.burstWindowSec),
     noOwnerStreakBrake: clampIntSC(r.noOwnerStreakBrake ?? b.noOwnerStreakBrake, 0, 200, DEFAULT_SMART_CHIME_CONFIG.noOwnerStreakBrake),
+    noOwnerBrakeWindowSec: clampIntSC(r.noOwnerBrakeWindowSec ?? b.noOwnerBrakeWindowSec, 0, 86400, DEFAULT_SMART_CHIME_CONFIG.noOwnerBrakeWindowSec),
+    followUpWindowSec: clampIntSC(r.followUpWindowSec ?? b.followUpWindowSec, 0, 600, DEFAULT_SMART_CHIME_CONFIG.followUpWindowSec),
+    followUpCooldownSec: clampIntSC(r.followUpCooldownSec ?? b.followUpCooldownSec, 0, 60, DEFAULT_SMART_CHIME_CONFIG.followUpCooldownSec),
+    followUpBoostProb: clampProbSC(r.followUpBoostProb ?? b.followUpBoostProb, DEFAULT_SMART_CHIME_CONFIG.followUpBoostProb),
+    followUpRelevanceDiscount: clampProbSC(r.followUpRelevanceDiscount ?? b.followUpRelevanceDiscount, DEFAULT_SMART_CHIME_CONFIG.followUpRelevanceDiscount),
     autoVoiceMaxChars: clampIntSC(r.autoVoiceMaxChars ?? b.autoVoiceMaxChars, 5, 300, DEFAULT_SMART_CHIME_CONFIG.autoVoiceMaxChars),
     autoVoiceTimeoutMs: clampIntSC(r.autoVoiceTimeoutMs ?? b.autoVoiceTimeoutMs, 500, 20000, DEFAULT_SMART_CHIME_CONFIG.autoVoiceTimeoutMs),
     nightQuietStartHour: clampIntSC(r.nightQuietStartHour ?? b.nightQuietStartHour, 0, 24, DEFAULT_SMART_CHIME_CONFIG.nightQuietStartHour),
@@ -856,15 +866,19 @@ export function computeTopicRelevanceScore({
   return Math.round(Math.min(1, Math.max(0, score)) * 1000) / 1000;
 }
 
-function ensureSmartChimeState(st, now = Date.now()) {
+function ensureSmartChimeState(st, now = Date.now(), noOwnerWindowSec = DEFAULT_SMART_CHIME_CONFIG.noOwnerBrakeWindowSec) {
   if (!st || typeof st !== 'object') return null;
   if (!Number.isFinite(st.smartChimeLastAt)) st.smartChimeLastAt = 0;
   if (!Number.isFinite(st.smartChimeNoOwnerReplyCount)) st.smartChimeNoOwnerReplyCount = 0;
+  if (!Array.isArray(st.smartChimeNoOwnerReplyTimes)) st.smartChimeNoOwnerReplyTimes = [];
   if (!Array.isArray(st.smartChimeNonOwnerTimes)) st.smartChimeNonOwnerTimes = [];
   if (!Array.isArray(st.smartChimeReplyTimes)) st.smartChimeReplyTimes = [];
   const keepCutoff = now - 3_600_000;
+  const noOwnerKeepMs = Math.max(3_600_000, Math.max(0, Number(noOwnerWindowSec) || 0) * 1000);
+  const noOwnerCutoff = now - noOwnerKeepMs;
   st.smartChimeNonOwnerTimes = st.smartChimeNonOwnerTimes.filter((t) => Number.isFinite(t) && t > keepCutoff);
   st.smartChimeReplyTimes = st.smartChimeReplyTimes.filter((t) => Number.isFinite(t) && t > keepCutoff);
+  st.smartChimeNoOwnerReplyTimes = st.smartChimeNoOwnerReplyTimes.filter((t) => Number.isFinite(t) && t > noOwnerCutoff);
   return st;
 }
 
@@ -873,6 +887,7 @@ export function observeSmartChimeIncoming(st, { isOwner = false, now = Date.now(
   if (!s) return;
   if (isOwner) {
     s.smartChimeNoOwnerReplyCount = 0;
+    s.smartChimeNoOwnerReplyTimes = [];
   }
 }
 
@@ -881,7 +896,10 @@ export function recordSmartChimeReply(st, { count = 1, now = Date.now() } = {}) 
   if (!s) return;
   const turns = Math.max(1, Math.min(5, Math.round(Number(count) || 1)));
   s.smartChimeReplyTimes.push(now);
-  s.smartChimeNoOwnerReplyCount = (Number(s.smartChimeNoOwnerReplyCount) || 0) + (turns > 0 ? 1 : 0);
+  if (turns > 0) {
+    s.smartChimeNoOwnerReplyCount = (Number(s.smartChimeNoOwnerReplyCount) || 0) + 1;
+    s.smartChimeNoOwnerReplyTimes.push(now);
+  }
 }
 
 export function evaluateGroupRhythmGuardrails({
@@ -889,10 +907,11 @@ export function evaluateGroupRhythmGuardrails({
   config = DEFAULT_SMART_CHIME_CONFIG,
   isOwner = false,
   isChimeAttempt = false,
+  cooldownOverrideSec = null,
   now = Date.now(),
 } = {}) {
   const cfg = normalizeSmartChimeConfig(config);
-  const s = ensureSmartChimeState(st, now);
+  const s = ensureSmartChimeState(st, now, cfg.noOwnerBrakeWindowSec);
 
   if (isInNightQuietHours(now, cfg)) {
     return { allowed: false, blockedReason: 'night_quiet_hours' };
@@ -916,19 +935,27 @@ export function evaluateGroupRhythmGuardrails({
   }
 
   if (!isOwner && cfg.noOwnerStreakBrake > 0) {
-    if ((Number(s.smartChimeNoOwnerReplyCount) || 0) >= cfg.noOwnerStreakBrake) {
+    let noOwnerCount = Number(s.smartChimeNoOwnerReplyCount) || 0;
+    if (cfg.noOwnerBrakeWindowSec > 0 && s.smartChimeNoOwnerReplyTimes.length > 0) {
+      const noOwnerCutoff = now - cfg.noOwnerBrakeWindowSec * 1000;
+      noOwnerCount = s.smartChimeNoOwnerReplyTimes.filter((t) => t > noOwnerCutoff).length;
+    }
+    if (noOwnerCount >= cfg.noOwnerStreakBrake) {
       return {
         allowed: false,
         blockedReason: 'no_owner_brake',
-        noOwnerReplies: s.smartChimeNoOwnerReplyCount,
+        noOwnerReplies: noOwnerCount,
       };
     }
   }
 
   if (isChimeAttempt) {
-    if (cfg.chimeCooldownSec > 0 && s.smartChimeLastAt > 0) {
+    const effCooldownSec = cooldownOverrideSec != null && Number.isFinite(Number(cooldownOverrideSec))
+      ? Math.max(0, Number(cooldownOverrideSec))
+      : cfg.chimeCooldownSec;
+    if (effCooldownSec > 0 && s.smartChimeLastAt > 0) {
       const elapsedMs = now - s.smartChimeLastAt;
-      if (elapsedMs < cfg.chimeCooldownSec * 1000) {
+      if (elapsedMs < effCooldownSec * 1000) {
         return { allowed: false, blockedReason: 'chime_cooldown', elapsedMs };
       }
     }
@@ -962,11 +989,44 @@ export function evaluateGroupSmartChime({
   if (forceDisableRandom) {
     return { allowed: false, blockedReason: 'preset_disabled', relevance: 0 };
   }
-  const effectiveProb = probOverride != null && Number.isFinite(Number(probOverride))
+  const baseProb = probOverride != null && Number.isFinite(Number(probOverride))
     ? clampProbSC(probOverride, cfg.chimeProbability)
     : cfg.chimeProbability;
-  if (effectiveProb <= 0) {
+  if (baseProb <= 0) {
     return { allowed: false, blockedReason: 'zero_probability', relevance: 0 };
+  }
+
+  // 对话余温窗口（Follow-up Boost, #273）：复用 recentMessages 中自身最近一次发言时间
+  let lastSelfReplyAt = 0;
+  if (Array.isArray(recentMessages)) {
+    for (let i = recentMessages.length - 1; i >= 0; i -= 1) {
+      const m = recentMessages[i];
+      if (m && m.isSelf && Number.isFinite(Number(m.time)) && Number(m.time) > 0) {
+        lastSelfReplyAt = Number(m.time);
+        break;
+      }
+    }
+  }
+  const followUpWindowMs = cfg.followUpWindowSec > 0 ? cfg.followUpWindowSec * 1000 : 0;
+  const elapsedSinceSelfMs = lastSelfReplyAt > 0 ? (now - lastSelfReplyAt) : Infinity;
+  const inFollowUp = followUpWindowMs > 0 && elapsedSinceSelfMs >= 0 && elapsedSinceSelfMs < followUpWindowMs;
+
+  let effectiveProb = baseProb;
+  let effectiveThreshold = cfg.topicRelevanceThreshold;
+  let cooldownOverrideSec = null;
+  if (inFollowUp) {
+    cooldownOverrideSec = Math.min(cfg.chimeCooldownSec, cfg.followUpCooldownSec);
+    if (effectiveThreshold > 0) {
+      effectiveThreshold = Math.max(0.12, Math.round(effectiveThreshold * cfg.followUpRelevanceDiscount * 1000) / 1000);
+    }
+    const peakProb = Math.max(baseProb, cfg.followUpBoostProb);
+    const holdMs = Math.min(60_000, followUpWindowMs);
+    if (elapsedSinceSelfMs <= holdMs || followUpWindowMs <= holdMs) {
+      effectiveProb = peakProb;
+    } else {
+      const ratio = Math.min(1, Math.max(0, (elapsedSinceSelfMs - holdMs) / (followUpWindowMs - holdMs)));
+      effectiveProb = Math.round((peakProb - (peakProb - baseProb) * ratio) * 1000) / 1000;
+    }
   }
 
   const guard = evaluateGroupRhythmGuardrails({
@@ -974,6 +1034,7 @@ export function evaluateGroupSmartChime({
     config: cfg,
     isOwner,
     isChimeAttempt: true,
+    cooldownOverrideSec,
     now,
   });
   if (!guard.allowed) {
@@ -986,12 +1047,13 @@ export function evaluateGroupSmartChime({
     keywords,
     slangTerms,
   });
-  if (cfg.topicRelevanceThreshold > 0 && relevance < cfg.topicRelevanceThreshold) {
+  if (effectiveThreshold > 0 && relevance < effectiveThreshold) {
     return {
       allowed: false,
       blockedReason: 'low_topic_relevance',
       relevance,
-      threshold: cfg.topicRelevanceThreshold,
+      threshold: effectiveThreshold,
+      followUpActive: inFollowUp,
     };
   }
 
@@ -1003,19 +1065,21 @@ export function evaluateGroupSmartChime({
       relevance,
       roll,
       probability: effectiveProb,
+      followUpActive: inFollowUp,
     };
   }
 
-  const s = ensureSmartChimeState(st, now);
+  const s = ensureSmartChimeState(st, now, cfg.noOwnerBrakeWindowSec);
   if (s) {
     s.smartChimeLastAt = now;
     if (!isOwner) s.smartChimeNonOwnerTimes.push(now);
   }
   return {
     allowed: true,
-    reason: 'probability',
+    reason: inFollowUp ? 'follow_up_boost' : 'probability',
     relevance,
     probability: effectiveProb,
+    followUpActive: inFollowUp,
   };
 }
 

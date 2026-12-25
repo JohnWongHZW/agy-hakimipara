@@ -1,5 +1,24 @@
 import { imageLimitDefaults } from '../image-send-limits.js';
 import { performanceOptions } from '../turn-performance.js';
+
+export function sanitizeOwnerTitle(raw, fallback = '') {
+  const clean = String(raw ?? '').replace(/[\r\n\t\p{Cc}]/gu, '').trim().slice(0, 16);
+  return clean || fallback;
+}
+
+export function formatOwnerLabel(cfg, { key = '', userId = '', isOwner = false } = {}) {
+  if (!isOwner) return '';
+  const ownerTitle = sanitizeOwnerTitle(cfg?.ownerTitle, '管理员');
+  const subAdminTitle = sanitizeOwnerTitle(cfg?.subAdminTitle, '副管理员');
+  if (String(key || '').startsWith('wechat:')) {
+    return `${ownerTitle}（微信 ${userId ?? cfg?.wechat?.ownerWechatId ?? ''}）`;
+  }
+  const uid = String(userId ?? '').trim();
+  const isPrimary = cfg?.ownerQQ != null && (!uid || uid === String(cfg.ownerQQ));
+  return isPrimary
+    ? `${ownerTitle}（ownerQQ ${cfg?.ownerQQ ?? ''}）`
+    : `${subAdminTitle}（adminQQ ${uid}）`;
+}
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { normalizeOneBotConfig } from '../onebot-client.js';
@@ -292,6 +311,12 @@ export function createConfigAndTokenGuard({
             const n = Number(file.agy?.warmIdleTtlMs);
             return Number.isFinite(n) && n >= 60_000 ? Math.min(24 * 3600_000, Math.round(n)) : 2 * 60 * 60_000;
           })(),
+          autoCleanupArchivedHours: (() => {
+            const raw = file.agy?.autoCleanupArchivedHours;
+            if (raw === undefined || raw === null || raw === '') return 0;
+            const n = Number(raw);
+            return Number.isFinite(n) && n > 0 ? Math.min(8760, Math.max(1, Math.round(n))) : 0;
+          })(),
           maxConcurrentTurns: normalizeMaxConcurrentTurns(file.agy?.maxConcurrentTurns, 2),
           contextGuard: (file.agy?.contextGuard && typeof file.agy.contextGuard === 'object' && !Array.isArray(file.agy.contextGuard))
             ? { ...file.agy.contextGuard }
@@ -321,7 +346,18 @@ export function createConfigAndTokenGuard({
       agentPreset: file.agentPreset ?? 'qq-chat',
       workspaceTitle: file.workspaceTitle ?? 'QQ 聊天',
       ownerQQ: normalizeOwnerQQ(file.ownerQQ),
+      ownerTitle: sanitizeOwnerTitle(file.ownerTitle, ''),
+      subAdminTitle: sanitizeOwnerTitle(file.subAdminTitle, ''),
       adminQQs: normalizeAdminQQs(file.adminQQs, normalizeOwnerQQ(file.ownerQQ)),
+      security: {
+        allowedExternalMcpServers: Array.isArray(file.security?.allowedExternalMcpServers)
+          ? [...new Set(
+            file.security.allowedExternalMcpServers
+              .map((s) => String(s ?? '').trim())
+              .filter((s) => /^[A-Za-z0-9_.-]{1,80}$/.test(s)),
+          )].slice(0, 50)
+          : [],
+      },
       accessMode: normalizeAccessMode(file.accessMode),
       groupAccessMode: file.groupAccessMode !== undefined ? normalizeAccessMode(file.groupAccessMode) : normalizeAccessMode(file.accessMode),
       privateAccessMode: file.privateAccessMode !== undefined ? normalizeAccessMode(file.privateAccessMode) : normalizeAccessMode(file.accessMode),

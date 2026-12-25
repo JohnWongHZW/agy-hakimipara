@@ -443,6 +443,7 @@ export function createAgyDailySchedule({
       dayTypeName: cleanText(dayObj?.dayTypeName, 40) || '悠闲日常',
       specialRequest: cleanText(dayObj?.specialRequest, 120),
       source: cleanText(dayObj?.source, 24) || 'manual',
+      ...(dayObj?.llmFallbackReason ? { llmFallbackReason: cleanText(dayObj.llmFallbackReason, 180) } : {}),
       generatedAt: Number(dayObj?.generatedAt) || Date.now(),
       updatedAt: Date.now(),
       slots,
@@ -581,14 +582,26 @@ export function createAgyDailySchedule({
         recentDigest ? `【前几日日程参考（避免雷同）】\n${recentDigest}` : '',
       ].filter(Boolean).join('\n\n');
 
+      const llmTimeoutMs = (() => {
+        const n = Number(cfg.llmTimeoutMs);
+        return Number.isFinite(n) && n >= 15_000 ? Math.min(180_000, Math.round(n)) : 75_000;
+      })();
+      let llmFallbackReason = '';
       try {
-        const res = await chatJsonFn({ systemPrompt, userPrompt, timeoutMs: 25_000 });
+        const res = await chatJsonFn({ systemPrompt, userPrompt, timeoutMs: llmTimeoutMs });
         if (res && Array.isArray(res.slots) && res.slots.length >= 3) {
           const parsed = res.slots.map(normalizeSlot).filter(Boolean);
           if (parsed.length >= 3) llmSlots = parsed;
         }
       } catch (err) {
-        log(`[agy-schedule] LLM 生成日程失败，平滑回退本地规划: ${err?.message ?? err}`);
+        llmFallbackReason = String(err?.message ?? err).slice(0, 180);
+        log(`[agy-schedule] LLM 生成日程失败，平滑回退本地规划: ${llmFallbackReason}`);
+      }
+      if (!llmSlots && !llmFallbackReason) {
+        llmFallbackReason = '模型未返回有效日程 JSON';
+      }
+      if (!llmSlots) {
+        dayType._lastFallbackReason = llmFallbackReason;
       }
     }
 
@@ -604,6 +617,7 @@ export function createAgyDailySchedule({
       dayTypeName: dayType.name,
       specialRequest,
       source: llmSlots ? 'llm' : 'local',
+      ...(!llmSlots && dayType._lastFallbackReason ? { llmFallbackReason: dayType._lastFallbackReason } : {}),
       generatedAt: Date.now(),
       slots: finalSlots,
     });

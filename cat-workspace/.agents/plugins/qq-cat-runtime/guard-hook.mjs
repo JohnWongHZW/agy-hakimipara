@@ -325,18 +325,43 @@ const SCHEMA_READ_TOOLS = new Set([
 
 const ALLOWED_SCHEMA_REL_RE = /^(?:qq-cat-runtime_|agy-hakimipara_|antigravity-qq-cat_)?(onebot|onebot-host|web-search-safe|qq-file-bridge)\/[^/\\]+\.(json|md)$/i;
 
+function loadAllowedExternalMcpServers() {
+  const out = new Set();
+  for (const dir of getCandidateDataDirs()) {
+    const cfgFile = path.join(dir, 'config.json');
+    try {
+      if (!fs.existsSync(cfgFile)) continue;
+      const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8').replace(/^\uFEFF/, ''));
+      const list = cfg?.security?.allowedExternalMcpServers;
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          const clean = String(item ?? '').trim();
+          if (clean && /^[A-Za-z0-9_.-]{1,80}$/.test(clean)) out.add(clean);
+        }
+      }
+    } catch {}
+  }
+  return out;
+}
+
 function isAllowedMcpSchemaPath(rawPath) {
   const trimmed = normalizeLocalPathOrFileUrl(rawPath);
   if (!trimmed) return false;
 
   const mcpRoots = getMcpRoots();
   const resolved = path.resolve(trimmed);
+  const extServers = loadAllowedExternalMcpServers();
 
   const checkResolved = (candidate) => mcpRoots.some((mcpRoot) => {
     const rel = path.relative(mcpRoot, candidate);
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
     const posixRel = rel.replace(/\\/g, '/');
-    return ALLOWED_SCHEMA_REL_RE.test(posixRel);
+    if (ALLOWED_SCHEMA_REL_RE.test(posixRel)) return true;
+    if (extServers.size > 0) {
+      const m = /^([^/\\]+)\/[^/\\]+\.(json|md)$/i.exec(posixRel);
+      if (m && extServers.has(m[1])) return true;
+    }
+    return false;
   });
 
   if (!checkResolved(resolved)) return false;
@@ -419,7 +444,9 @@ function isAllowedOffloadedMediaPath(rawPath, currentConvId = '') {
 
 function isAllowedMcpServer(serverName) {
   const name = String(serverName || '').trim();
-  return Boolean(name) && ALLOWED_MCP_SERVERS.has(name);
+  if (!name) return false;
+  if (ALLOWED_MCP_SERVERS.has(name)) return true;
+  return loadAllowedExternalMcpServers().has(name);
 }
 
 const DIRECT_MCP_SERVER_RE = /^mcp(?:__|_)((?:(?:qq-cat-runtime|agy-hakimipara|antigravity-qq-cat)_)?(?:onebot-host|onebot|web-search-safe|qq-file-bridge))(?:__|_)(.+)$/;
@@ -876,6 +903,18 @@ export function decide(payload) {
         return allowMcpWithOverrides(m[1], m[2]);
       }
       return { decision: 'allow' };
+    }
+  }
+  // 用户在 config.json security.allowedExternalMcpServers 中显式放行的外部 MCP 直连工具名
+  if (/^mcp(?:__|_)/.test(toolName)) {
+    const extServers = loadAllowedExternalMcpServers();
+    for (const srv of extServers) {
+      if (toolName.startsWith(`mcp__${srv}__`)) {
+        return allowMcpWithOverrides(srv, toolName.slice(`mcp__${srv}__`.length));
+      }
+      if (toolName.startsWith(`mcp_${srv}_`)) {
+        return allowMcpWithOverrides(srv, toolName.slice(`mcp_${srv}_`.length));
+      }
     }
   }
 

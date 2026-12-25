@@ -25,6 +25,8 @@ import { DEFAULT_MESSAGE_MERGE_WAIT_MS, DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS, DEFAU
 import { describeAge, sanitizeUntrustedText } from '../qq-model-view.js';
 import { buildProviderMemoryBlock, buildProviderPersonaBlock } from '../owner-context.js';
 import { buildFactCheckDirective } from '../fact-check.js';
+import { formatOwnerLabel } from './config-and-token-guard.js';
+import { detectModelRefusalOutput } from '../v2-hybrid-speedup.js';
 import { findBiliMemberBindingByGroupUser } from '../bili-client.js';
 import { buildStickerContext, buildStickerStrategyHint, evaluateStickerTurnGate } from '../sticker-lib.js';
 import { evaluateKaomojiTurnGate, buildKaomojiPromptLine } from '../kaomoji-lib.js';
@@ -118,13 +120,7 @@ export function createWakePromptAndScheduler(deps) {
       tail: truncateTextTail(rawPlainStr, 200),
       quoteTargetIsSelf: !!quoteTargetIsSelf,
       isOwner: effectiveIsOwner,
-      ownerLabel: effectiveIsOwner
-        ? (String(key || '').startsWith('wechat:')
-          ? `管理员（微信 ${userId ?? cfg.wechat?.ownerWechatId ?? ''}）`
-          : (cfg.ownerQQ != null && String(userId ?? '') === String(cfg.ownerQQ)
-            ? `管理员（ownerQQ ${cfg.ownerQQ}）`
-            : `副管理员（adminQQ ${userId ?? ''}）`))
-        : '',
+      ownerLabel: formatOwnerLabel(cfg, { key, userId, isOwner: effectiveIsOwner }),
       isSelf: false,
       media: safeMedia,
       hasMedia: safeMedia.length > 0,
@@ -269,8 +265,11 @@ export function createWakePromptAndScheduler(deps) {
       const included = new Map((snapshotRecent || []).filter((m) => Number.isSafeInteger(m?.seq)).map((m) => [m.seq, m]));
       const lines = [];
       for (const m of slice) {
-        const who = m.isSelf ? '【你】' : `${m.isOwner ? '[管理员]' : ''}${sanitizeUntrustedText(m.sender || '群友')}`;
-        const body = truncateText(sanitizeUntrustedText(String(m.plain || m.text || '')), 140);
+        const rawBody = String(m.plain || m.text || '');
+        if (m.isSelf && typeof detectModelRefusalOutput === 'function' && detectModelRefusalOutput(rawBody)) continue;
+        const ownerTag = (typeof cfg !== 'undefined' ? String(cfg?.ownerTitle || '').trim() : '') || '管理员';
+        const who = m.isSelf ? '【你】' : `${m.isOwner ? `[${ownerTag}]` : ''}${sanitizeUntrustedText(m.sender || '群友')}`;
+        const body = truncateText(sanitizeUntrustedText(rawBody), 140);
         const shown = included.get(m.seq);
         if (shown && String(shown.messageId ?? '') === String(m.messageId ?? '')
           && Boolean(shown.isSelf) === Boolean(m.isSelf) && Boolean(shown.isOwner) === Boolean(m.isOwner)

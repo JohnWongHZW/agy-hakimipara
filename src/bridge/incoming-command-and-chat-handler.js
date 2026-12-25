@@ -9,6 +9,7 @@ import { applyVoiceTranscripts, observeSmartChimeIncoming } from '../group-enhan
 import { truncateText, truncateTextTail } from '../md-to-plain.js';
 import { isPrivateSessionKey } from '../platform-key.js';
 import { handleTrpgCommand } from '../trpg-dice.js';
+import { formatOwnerLabel } from './config-and-token-guard.js';
 import {
   handleGlobalHelpCommand,
   resolveOnMessagePluginSlash,
@@ -1300,7 +1301,7 @@ export function createIncomingCommandAndChatHandler({
             tail: truncateText(String(um.plain), 200),
             quoteTargetIsSelf: Boolean(um.quoteTargetIsSelf),
             isOwner: Boolean(um.isOwner),
-            ownerLabel: um.isOwner ? `管理员（ownerQQ ${cfg.ownerQQ ?? ''}）` : '',
+            ownerLabel: formatOwnerLabel(cfg, { key, userId: um.userId, isOwner: Boolean(um.isOwner) }),
             isSelf: false,
             media: [],
             hasMedia: false,

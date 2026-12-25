@@ -3,7 +3,8 @@ import { hasSoupReveal } from '../tabletop-games.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { extractAndStripHakimiScoreBlocks } from '../v2-hybrid-speedup.js';
+import { extractAndStripHakimiScoreBlocks, detectModelRefusalOutput } from '../v2-hybrid-speedup.js';
+import { formatOwnerLabel } from './config-and-token-guard.js';
 import { evaluateFactCheckCacheEligibility } from '../fact-check.js';
 import { normalizeLongMessageFoldConfig } from '../qq-model-view.js';
 
@@ -92,9 +93,7 @@ export function createSnapshotAndNoticesRuntime({
       kind: 'poke',
       quoteTargetIsSelf: !!targetIsSelf,
       isOwner: !!isOwner,
-      ownerLabel: isOwner
-        ? (String(key).startsWith('wechat:') ? `管理员（微信 ${userId ?? ''}）` : `管理员（ownerQQ ${cfg.ownerQQ ?? ''}）`)
-        : '',
+      ownerLabel: formatOwnerLabel(cfg, { key, userId, isOwner: !!isOwner }),
       isSelf: false,
       media: [],
       hasMedia: false,
@@ -1079,7 +1078,8 @@ export function createSnapshotAndNoticesRuntime({
         ? ownerContext.filterMessagesForScope(key, st.recentMessages)
         : st.recentMessages;
       let recentCandidates = baseRecent
-        .filter((m) => (!Number.isSafeInteger(m.seq) || !unread.has(m.seq))
+        .filter((m) => (!m?.isSelf || !detectModelRefusalOutput(m.plain || m.text))
+          && (!Number.isSafeInteger(m.seq) || !unread.has(m.seq))
           && (!minRecentAfterSeq
             || (Number.isSafeInteger(m.seq) && m.seq > minRecentAfterSeq)
             || (m.isSelf === true && Number.isSafeInteger(m.afterSeq) && m.afterSeq >= minRecentAfterSeq)));
