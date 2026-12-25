@@ -55,6 +55,7 @@ export const DEFAULT_REMOTE_TASK_CONFIG = Object.freeze({
   model: 'pro',
   allowWechat: false,
   allowChatDispatch: true,
+  allowKeywordTrigger: true,
   extraAllowedIds: '',
   streamFirstBubble: true,
   bootPrewarm: true,
@@ -91,6 +92,7 @@ export function normalizeRemoteTaskConfig(raw = {}) {
     model: normModel,
     allowWechat: src.allowWechat === true,
     allowChatDispatch: src.allowChatDispatch !== false,
+    allowKeywordTrigger: src.allowKeywordTrigger !== false,
     extraAllowedIds,
     streamFirstBubble: src.streamFirstBubble !== false,
     bootPrewarm: src.bootPrewarm !== false,
@@ -280,6 +282,49 @@ export function parseRemoteTaskCommand(rawText) {
   }
 
   return null;
+}
+
+/**
+ * 免斜杠 AGY 关键词直通改写（仅授权管理员在非拍板态生效）：
+ * - 支持「AGY <任务> / AGY: <任务> / AGY 状态 / AGY 取消 / AGY 连续 <任务> / AGY 暂停 / AGY 接回 / AGY 结束」
+ * - 支持自然委派句「让AGY帮我… / 叫AGY… / 派AGY… / 帮我让AGY…」
+ * - 自动过滤「AGY 怎么样 / AGY 额度够吗 / AGY 卡不卡」等闲聊评价，避免误触派活
+ */
+export function normalizeAgyKeywordToCommand(rawText) {
+  const s = String(rawText ?? '').trim();
+  if (!s || /^[\/#!！]/.test(s)) return '';
+  let body = '';
+  const directM = /^agy(?:\s+|[,，:：]\s*)([\s\S]+)$/i.exec(s);
+  if (directM) {
+    body = String(directM[1] || '').trim();
+    if (!body) return '';
+    if (/^(?:怎么样|好不好用|好用吗|卡吗|卡不卡|贵吗|快吗|慢吗|额度|是不是|是什么|挂了吗|离线了吗|在线吗|有额度吗|今天|刚才|为什么|怎么这么|太卡|真好用|挺好用)/i.test(body)) {
+      return '';
+    }
+  } else {
+    const delegateM = /^(?:帮我|请|去|快|赶紧|顺便)?(?:让|叫|派|找|用)\s*agy\s*[,，:：]?\s*([\s\S]+)$/i.exec(s);
+    if (!delegateM) return '';
+    body = String(delegateM[1] || '').trim();
+    if (!body || body.length < 2) return '';
+    if (/^(?:怎么样|好用吗|是什么|卡不卡|额度)/i.test(body)) return '';
+  }
+
+  if (/^(?:暂停|挂起|切后台)[吧了啊！!。.~～]*$/i.test(body)) return '/mt-pause';
+  const contM = /^(?:接回|恢复连续)(?:\s+([\s\S]*))?$/i.exec(body);
+  if (contM) return contM[1] ? `/mt-continue ${contM[1].trim()}` : '/mt-continue';
+  if (/^(?:结束|退出|结束连续|退出连续|结束多轮)[吧了啊！!。.~～]*$/i.test(body)) return '/mt-end';
+  const mtM = /^(?:连续|多轮)(?:\s+([\s\S]*))?$/i.exec(body);
+  if (mtM) return mtM[1] ? `/mt ${mtM[1].trim()}` : '/mt';
+  if (/^(?:状态|查状态|进度|看进度)(?:\s+([\s\S]*))?$/i.test(body)) {
+    const tidM = body.match(/T?\d+/i);
+    return tidM ? `/agy 状态 ${tidM[0]}` : '/agy 状态';
+  }
+  if (/^(?:取消|停止|停掉|中止|别跑了)(?:\s+([\s\S]*))?$/i.test(body)) {
+    const tidM = body.match(/T?\d+/i);
+    return tidM ? `/agy 取消 ${tidM[0]}` : '/agy 取消';
+  }
+  if (/^(?:帮助|怎么用|用法|help)$/i.test(body)) return '/agy 帮助';
+  return `/agy ${body}`;
 }
 
 function parseExtraAllowedIds(cfg) {
@@ -1949,7 +1994,8 @@ export function createRemoteTaskRunner({
     const raw = String(plainContent ?? '').trim();
     if (!sessionKey || !raw) return { handled: false };
 
-    let parsed = parseRemoteTaskCommand(raw);
+    let effectiveRaw = raw;
+    let parsed = parseRemoteTaskCommand(effectiveRaw);
     const adminOk = isAuthorizedAdmin({
       userId,
       isOwner,
@@ -1959,7 +2005,18 @@ export function createRemoteTaskRunner({
     const normSessionKey = normalizeSessionKeyForRouting(sessionKey);
 
     // 连续多轮对话桥指令（/mt、/mt-pause、/mt-continue、/mt-cancel、/mt-end、/mt-new、/mt-status）
-    const mtCmd = !parsed ? parseMultiturnCommand(raw) : null;
+    let mtCmd = !parsed ? parseMultiturnCommand(effectiveRaw) : null;
+
+    // 免斜杠 AGY 关键词直通（如「AGY 查一下日志」「让AGY把测试跑一下」「AGY 暂停/接回/状态/取消」）
+    const rtKeywordEnabled = normalizeRemoteTaskConfig(cfg?.remoteTask).allowKeywordTrigger;
+    if (!parsed && !mtCmd && adminOk && rtKeywordEnabled && !hasPendingDecision(sessionKey)) {
+      const rewritten = normalizeAgyKeywordToCommand(effectiveRaw);
+      if (rewritten) {
+        effectiveRaw = rewritten;
+        mtCmd = parseMultiturnCommand(rewritten);
+        if (!mtCmd) parsed = parseRemoteTaskCommand(rewritten);
+      }
+    }
     if (mtCmd) {
       if (!adminOk) {
         await sendDirectIm(sessionKey, '为了安全，仅管理员可使用连续多轮远程任务哦~');

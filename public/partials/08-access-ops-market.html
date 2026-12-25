@@ -257,12 +257,12 @@
         </div>
         <div id="rtTaskList" class="meta lg-inset-box u-mt-10">当前处于物理关闭状态。</div>
         <details class="settings-group u-mt-10" id="rtUsageGuideDetails">
-          <summary>使用介绍与常用指令（单次派活 · 连续多轮 · 引用续派 · 私聊自然派活）</summary>
+          <summary>使用介绍与常用指令（AGY 关键词直通 · 单次派活 · 连续多轮 · 引用续派）</summary>
           <div class="settings-content meta" style="line-height:1.7">
-            <div><b>1. 单次派活与续接（QQ 用 <code>/agy</code>，微信用 <code>#agy</code>）</b>：<code>/agy &lt;任务&gt;</code> 自动智能续接或新建；<code>/agy 新建 &lt;任务&gt;</code> 强制开新会话；<code>/agy 继续 T2 [补充]</code> 指定续接；<code>/agy 状态</code> / <code>/agy 取消 [T编号]</code> 查看或中止；可选 <code>--pro</code> / <code>--flash</code> / <code>--flash_lite</code>。</div>
-            <div><b>2. 连续多轮模式（原多轮对话桥已原生内置）</b>：<code>/mt &lt;任务&gt;</code> 开启连续会话（私聊开启后直接发普通消息即自动追问，发「结束」退出；群聊不劫持普通聊天）；<code>/mt-pause</code> 切回日常聊天且<b>不中断</b>后台任务（完成后自动通知）；<code>/mt-continue [追问]</code> 随时接回；<code>/mt-cancel</code> 中断本轮；<code>/mt-new</code> 轮换新会话；<code>/mt-end</code> 结束；<code>/mt-status</code> 看状态。</div>
-            <div><b>3. 引用气泡免前缀续派 / 取消</b>：直接引用任意远程任务气泡（含运行中任务）回复补充要求，自动排队续接原会话；引用回复「取消 / 别跑了」直接中止该任务。</div>
-            <div><b>4. 主人私聊对话自然派活</b>：和猫猫私聊时直接说「帮我让 AGY 后台查一下…」，猫猫会自动派发并在完成后将结果摘要带回私聊上下文（严格限制主人私聊，群聊与非主人硬拦截）。</div>
+            <div><b>1. 免斜杠 AGY 关键词直通（推荐 · 仅管理员）</b>：直接发 <code>AGY 帮我查一下日志</code>、<code>让AGY把测试跑一下</code>、<code>AGY 状态</code>、<code>AGY 取消</code>、<code>AGY 连续 &lt;任务&gt;</code>、<code>AGY 暂停</code>、<code>AGY 接回</code>、<code>AGY 结束</code>，免切符号键 0-Token 秒触发（普通群友及闲聊提及 AGY 不会误触）。</div>
+            <div><b>2. 完整斜杠指令（QQ 用 <code>/agy</code>，微信用 <code>#agy</code>）</b>：<code>/agy &lt;任务&gt;</code> 智能续接或新建；<code>/agy 新建 &lt;任务&gt;</code> 强制新会话；<code>/agy 继续 T2 [补充]</code> 指定续接；可选 <code>--pro</code> / <code>--flash</code> / <code>--flash_lite</code>。</div>
+            <div><b>3. 连续多轮模式（原多轮对话桥已原生内置）</b>：<code>/mt &lt;任务&gt;</code>（或 <code>AGY 连续 &lt;任务&gt;</code>）开启连续会话（私聊开启后直接发普通消息即自动追问，发「结束」退出）；<code>/mt-pause</code>（<code>AGY 暂停</code>）切回日常聊天且<b>不中断</b>后台任务（完成后自动通知）；<code>/mt-continue [追问]</code>（<code>AGY 接回</code>）随时接回；<code>/mt-cancel</code> / <code>/mt-new</code> / <code>/mt-end</code> / <code>/mt-status</code>。</div>
+            <div><b>4. 引用气泡 &amp; 私聊自然派活</b>：引用任意远程任务气泡（含运行中任务）直接回复即可排队追补，回复「取消 / 别跑了」直接中止；主人私聊也可以自然口语让猫猫代派任务。</div>
           </div>
         </details>
       </div>

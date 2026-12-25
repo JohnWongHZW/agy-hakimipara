@@ -1332,3 +1332,74 @@ test('RemoteTask-12: 原生集成 AGY 连续多轮对话桥 (/mt, /mt-pause 切�
   await runner.shutdownPhysical();
   assert.equal(runner.getStatusSnapshot().multiturnSessions.length, 0);
 });
+
+test('RemoteTask-13: 免斜杠 AGY 关键词直通派活与连续模式控制，且严格防闲聊/非管理员误触', async () => {
+  const { normalizeAgyKeywordToCommand } = await import('../src/remote-task-runner.js');
+  assert.equal(normalizeAgyKeywordToCommand('AGY 帮我看下日志'), '/agy 帮我看下日志');
+  assert.equal(normalizeAgyKeywordToCommand('agy：检查端口占用'), '/agy 检查端口占用');
+  assert.equal(normalizeAgyKeywordToCommand('让AGY把测试跑一下'), '/agy 把测试跑一下');
+  assert.equal(normalizeAgyKeywordToCommand('帮我叫agy修一下那个bug'), '/agy 修一下那个bug');
+  assert.equal(normalizeAgyKeywordToCommand('AGY 状态'), '/agy 状态');
+  assert.equal(normalizeAgyKeywordToCommand('agy 取消 T2'), '/agy 取消 T2');
+  assert.equal(normalizeAgyKeywordToCommand('AGY 连续 排查内存泄漏'), '/mt 排查内存泄漏');
+  assert.equal(normalizeAgyKeywordToCommand('AGY 暂停'), '/mt-pause');
+  assert.equal(normalizeAgyKeywordToCommand('AGY 接回 顺便改配置'), '/mt-continue 顺便改配置');
+  assert.equal(normalizeAgyKeywordToCommand('AGY 结束'), '/mt-end');
+  // 闲聊讨论 AGY 绝不误触
+  assert.equal(normalizeAgyKeywordToCommand('AGY 额度够用吗'), '');
+  assert.equal(normalizeAgyKeywordToCommand('AGY 怎么样'), '');
+  assert.equal(normalizeAgyKeywordToCommand('agy好卡啊'), '');
+  assert.equal(normalizeAgyKeywordToCommand('今天天气不错'), '');
+
+  const sent = [];
+  const execCalls = [];
+  const runner = createRemoteTaskRunner({
+    ROOT: process.cwd(),
+    workspaceDir: process.cwd(),
+    getCfg: () => ({ ownerQQ: '10001', remoteTask: { enabled: true, model: 'pro' } }),
+    sendToQQ: async (key, msg) => { sent.push({ key, msg }); return true; },
+    createStandbyCascadeFn: async () => null,
+    executeClientLsTurnFn: async (opts) => {
+      execCalls.push(opts.promptText);
+      return { response: '关键词任务执行完成', conversationId: 'conv-kw-01', aborted: false };
+    },
+  });
+
+  // 1) 非管理员群友发 "AGY 帮我查日志" 绝不触发派活
+  const rNonAdmin = await runner.tryHandleIncomingMessage({
+    key: 'qq:group:999002',
+    kind: 'group',
+    incomingChannel: 'qq',
+    userId: '20002',
+    plainContent: 'AGY 帮我查日志',
+    isOwner: false,
+  });
+  assert.equal(rNonAdmin.handled, false);
+  assert.equal(execCalls.length, 0);
+
+  // 2) 管理员免斜杠发 "让AGY帮我查日志" 直接 0-Token 触发派活
+  const rAdmin = await runner.tryHandleIncomingMessage({
+    key: 'qq:private:10001',
+    kind: 'private',
+    incomingChannel: 'qq',
+    userId: '10001',
+    plainContent: '让AGY帮我查日志',
+    isOwner: true,
+  });
+  assert.equal(rAdmin.handled, true);
+  for (let i = 0; i < 30 && execCalls.length === 0; i += 1) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.equal(execCalls.length, 1);
+
+  // 3) 管理员闲聊 "AGY 额度够吗" 不误触
+  const rChat = await runner.tryHandleIncomingMessage({
+    key: 'qq:private:10001',
+    kind: 'private',
+    incomingChannel: 'qq',
+    userId: '10001',
+    plainContent: 'AGY 额度够吗',
+    isOwner: true,
+  });
+  assert.equal(rChat.handled, false);
+});
