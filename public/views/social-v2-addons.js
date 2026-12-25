@@ -1255,6 +1255,7 @@ void refreshIdiomAnalyzerRecords();
 // ── QQ 空间物理级分组热插拔面板控制 ──────────────────────────────────────────
 let __qzFormHydrated = false;
 let __qzCookieDirty = false;
+let __qzEditSeq = 0;
 function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
   const cfg = data.config || {};
   const cred = data.credential || {};
@@ -1321,9 +1322,10 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
 }
 
 async function loadQzoneStatus({ fillForm = false, verify = false } = {}) {
+  const editSeq = __qzEditSeq;
   try {
     const r = await api('/api/qzone/status' + (verify ? '?verify=1' : ''));
-    if (r?.ok) renderQzoneSnapshot(r, { fillForm });
+    if (r?.ok) renderQzoneSnapshot(r, { fillForm: Boolean(fillForm && editSeq === __qzEditSeq) });
   } catch {}
 }
 
@@ -1335,6 +1337,7 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
   const saveBtn = document.getElementById('qzSaveConfigBtn');
   if (saveBtn) saveBtn.disabled = true;
   const msgEl = document.getElementById('qzStatusMsg');
+  const editSeq = __qzEditSeq;
   try {
     const manualVal = document.getElementById('qzManualCookie')?.value ?? '';
     const maxRepliesRaw = document.getElementById('qzMaxRepliesPerFeed')?.value;
@@ -1368,7 +1371,7 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
     }
     const r = await api('/api/qzone/config', 'POST', { config: payload });
     if (!r?.ok) throw new Error(r?.error || '保存失败');
-    renderQzoneSnapshot(r, { fillForm: true });
+    renderQzoneSnapshot(r, { fillForm: editSeq === __qzEditSeq });
     const refreshNote = r.mcpRefreshed ? '（MCP 热插拔已刷新）' : '';
     if (msgEl) { msgEl.textContent = `✅ 已自动保存${refreshNote}`; msgEl.className = 'meta ok'; }
     if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
@@ -1395,6 +1398,7 @@ for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 
     if (ev) ev.__v2AutoSaveHandled = true;
     if (typeof window !== 'undefined' && (window.__qzHydratingForm || window.__v2HydratingForm)) return;
     if (!__qzFormHydrated || document.getElementById('section-v2-qzone')?.hidden) return;
+    __qzEditSeq += 1;
     if (id === 'qzLinkStudioSelfie') {
       const modeEl = document.getElementById('qzPostImageMode');
       const chkEl = document.getElementById('qzLinkStudioSelfie');

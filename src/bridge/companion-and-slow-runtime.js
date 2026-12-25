@@ -931,8 +931,8 @@ export function createCompanionAndSlowRuntime({
     const candidates = (Array.isArray(feedRes.feeds) ? feedRes.feeds : []).filter(
       (f) => f && f.tid && f.uin && isQzoneFriendAllowed(f.uin, qCfg, feedRes.selfUin) && !qzoneClient.hasSeenFeed(f.tid, f.uin, nowMs),
     );
-    if (candidates.length === 0) {
-      return { ok: true, inspected: 0, liked: 0, commented: 0, actions: [], ledger: qzoneClient.getLedgerSummary(nowMs) };
+    if (candidates.length === 0 && qCfg.replyToCommentsEnabled !== true) {
+      return { ok: true, inspected: 0, liked: 0, commented: 0, repliedComments: 0, actions: [], ledger: qzoneClient.getLedgerSummary(nowMs) };
     }
 
     const roleName = String(readRoleState()?.role || getSelfDisplayName() || '哈基米').trim() || '哈基米';
