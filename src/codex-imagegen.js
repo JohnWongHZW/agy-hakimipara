@@ -12,8 +12,45 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { resolveNodeRuntimeExecutable } from './runtime-paths.js';
+
+let _msixCodexCache = { ts: 0, value: '' };
+const MSIX_PROBE_TTL_MS = 5 * 60 * 1000;
+
+function probeWindowsMsixCodexBinary() {
+  const now = Date.now();
+  if (_msixCodexCache.ts > 0 && (now - _msixCodexCache.ts) < MSIX_PROBE_TTL_MS) {
+    if (!_msixCodexCache.value) return '';
+    try {
+      if (fs.existsSync(_msixCodexCache.value) && fs.statSync(_msixCodexCache.value).isFile()) {
+        return _msixCodexCache.value;
+      }
+    } catch {}
+  }
+  let found = '';
+  try {
+    const out = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', '(Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1 -ExpandProperty InstallLocation)'],
+      { encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    const installDir = String(out || '').trim();
+    if (installDir) {
+      for (const rel of [path.join('app', 'resources', 'codex.exe'), path.join('resources', 'codex.exe'), 'codex.exe']) {
+        const cand = path.join(installDir, rel);
+        try {
+          if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+            found = cand;
+            break;
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+  _msixCodexCache = { ts: now, value: found };
+  return found;
+}
 
 export function resolveCodexBinary(configuredPath = '', envOverrides = {}) {
   const explicit = String(configuredPath || envOverrides.codexBin || process.env.CODEX_BIN || '').trim();
@@ -43,6 +80,7 @@ export function resolveCodexBinary(configuredPath = '', envOverrides = {}) {
     candidates.push(
       path.join(desktopCodexBin, 'codex.exe'),
       path.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'),
+      path.join(localAppData, 'Programs', 'nodejs', 'codex.cmd'),
       path.join(appData, 'npm', 'codex.cmd'),
       path.join(home, '.local', 'bin', 'codex.exe'),
     );
@@ -69,6 +107,16 @@ export function resolveCodexBinary(configuredPath = '', envOverrides = {}) {
     try {
       if (fs.existsSync(c) && fs.statSync(c).isFile()) return c;
     } catch {}
+  }
+  // Windows MSIX / Microsoft Store 版 OpenAI.Codex 位于受限的 WindowsApps 目录，通过 Get-AppxPackage 探测 app\resources\codex.exe
+  const allowHostMsixProbe = isWin
+    && process.platform === 'win32'
+    && !envOverrides.skipMsixProbe
+    && envOverrides.homedir === undefined
+    && envOverrides.pathEnv === undefined;
+  if (allowHostMsixProbe) {
+    const msixBin = probeWindowsMsixCodexBinary();
+    if (msixBin) return msixBin;
   }
   return '';
 }
