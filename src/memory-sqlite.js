@@ -951,7 +951,10 @@ export function createSqliteMemoryEngine({
         }
         const interDelta = isDirectToBot ? 1 : 0;
         const affDelta = isDirectToBot ? 3 : 1;
-        const warmCap = affCfg.enabled ? affCfg.passiveWarmupCap : 0;
+        const rawAmbientCap = Number.isFinite(Number(affCfg.ambientWarmupCap)) ? Number(affCfg.ambientWarmupCap) : 8;
+        const warmCap = affCfg.enabled
+          ? (isDirectToBot ? affCfg.passiveWarmupCap : Math.min(affCfg.passiveWarmupCap, rawAmbientCap))
+          : 0;
         stmtUpsertActivity.run(profileGid, uid, cleanName, interDelta, warmCap, affDelta, now, now, warmCap, warmCap, warmCap);
         // 2. 跨天连续陪伴天数 + 亲密度被动滋养（受 passiveWarmupCap 封顶与锁定保护，并完整继承跨群初始档案）
         const updatedCur = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid);
@@ -1649,6 +1652,7 @@ export function createSqliteMemoryEngine({
     deleteProfile,
     listMemberEvents,
     listProfiles,
+    listUnconsolidatedProfiles,
     resolveTargetMember,
     insertAffectionLog,
     listAffectionLogs,
@@ -3185,6 +3189,7 @@ export function createSqliteMemoryEngine({
     deleteProfile,
     markProfileDeleted,
     listProfiles,
+    listUnconsolidatedProfiles,
     listMemberEvents,
     searchHistory,
     getHistoryContext,

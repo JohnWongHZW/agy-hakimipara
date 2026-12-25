@@ -1,5 +1,5 @@
 // Concatenates the renderer files into the one script that gets injected into the app.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,14 +17,19 @@ export const BINDING = '__hagemiCall';
 export function rendererSource({ standalone = false, embedded = false, desktop = false } = {}) {
   const rigHit = resolveCrossPetArtFile('rig.json');
   const rigData = readFileSync(rigHit ? rigHit.filePath : join(ART_DIR, 'rig.json'), 'utf8');
+  const winterRigHit = resolveCrossPetArtFile('winter/rig.json');
+  const fallbackWinterRig = join(ART_DIR, 'winter', 'rig.json');
+  const winterRigData = winterRigHit
+    ? readFileSync(winterRigHit.filePath, 'utf8')
+    : (existsSync(fallbackWinterRig) ? readFileSync(fallbackWinterRig, 'utf8') : '{}');
   const body = FILES.map(file => readFileSync(join(RENDERER, file), 'utf8')).join('\n');
-  const version = createHash('sha256').update(body + rigData).digest('hex').slice(0, 16);
+  const version = createHash('sha256').update(body + rigData + winterRigData).digest('hex').slice(0, 16);
   // Runs in an isolated world, so these names never touch the app's own globals.
   const source = `(async () => {
     'use strict';
     ${embedded ? '' : 'if (window !== window.top) return;'}
     if (window.__hagemiPet) { window.__hagemiPet.dispose(); window.__hagemiPet = null; }
-    const HAGEMI = { rigData: ${rigData} };
+    const HAGEMI = { rigData: ${rigData}, outfits: { winter: ${winterRigData} } };
 ${body}
     const send = message => { try { window.${BINDING}(JSON.stringify(message)); } catch {} };
     window.__hagemiPet = await HAGEMI.boot(send, { standalone: ${standalone}, embedded: ${embedded}, desktop: ${desktop} });
@@ -33,7 +38,7 @@ ${body}
 }
 
 // Art is requested by name from the renderer, so the name is untrusted input.
-const ART_NAME = /^(?:(?:blink|tail|under|cut)\/)?[a-z0-9_-]{1,32}$/;
+const ART_NAME = /^(?:winter\/)?(?:(?:blink|tail|under|cut)\/)?[a-z0-9_-]{1,32}$/;
 export function readArt(name) {
   if (typeof name !== 'string' || !ART_NAME.test(name)) return null;
   try {

@@ -414,3 +414,127 @@ test('Issue #287: 自定义非猫猫角色卡在 Sleep/预洗白/高好感/尾�
   assert.ok(auxWireSrc.includes('cfg?.ownerTitle'));
   assert.equal(auxWireSrc.includes('与猫猫刚才的态度'), false);
 });
+
+test('Issue #289: 桌宠冬装路径/骨骼注入与热更新覆写后 baseline 代码指纹自检', async () => {
+  const { resolveCrossPetArtFile } = await import('../sidecars/pet/lib/paths.mjs');
+  const { rendererSource } = await import('../sidecars/pet/lib/renderer-source.mjs');
+  const { computePetCodeFingerprint, readInstalledUpstreamBaseline } = await import('../sidecars/pet/lib/updater.mjs');
+
+  // 1) winter/rig.json 放行且命中内置文件；rendererSource 注入 outfits.winter
+  const winterRig = resolveCrossPetArtFile('winter/rig.json');
+  assert.ok(winterRig && winterRig.filePath.endsWith(path.join('winter', 'rig.json')));
+  const bundle = rendererSource({ desktop: true });
+  assert.ok(bundle.source.includes('outfits: { winter:'));
+
+  // 2) 模拟插件本体热更新覆盖 sidecars/pet/（无 .upstream-version.json 且指纹变化），dataDir/upstream-baseline.json 残留 0.2.10 时应自动回落 0.2.5
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-289-root-'));
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-289-data-'));
+  try {
+    fs.mkdirSync(path.join(tmpRoot, 'sidecars', 'pet', 'lib'), { recursive: true });
+    fs.mkdirSync(path.join(tmpRoot, 'sidecars', 'pet', 'renderer'), { recursive: true });
+    fs.writeFileSync(path.join(tmpRoot, 'sidecars', 'pet', 'main.mjs'), '// v0.2.5 main\n', 'utf8');
+    fs.writeFileSync(path.join(tmpRoot, 'sidecars', 'pet', 'lib', 'settings.mjs'), '// v0.2.5 settings\n', 'utf8');
+    fs.writeFileSync(path.join(tmpRoot, 'sidecars', 'pet', 'renderer', 'pet.js'), '// v0.2.5 pet\n', 'utf8');
+
+    // dataDir 里留着旧合并写下的 0.2.10（指纹不匹配且 sidecars/pet/.upstream-version.json 已被热更新清除）
+    fs.writeFileSync(path.join(tmpData, 'upstream-baseline.json'), JSON.stringify({
+      version: '0.2.10',
+      codeFingerprint: 'deadbeef00001111',
+    }), 'utf8');
+    assert.equal(readInstalledUpstreamBaseline({ root: tmpRoot, dataDir: tmpData }), '0.2.5');
+
+    // 指纹一致时正常采信 0.2.10
+    const realFp = computePetCodeFingerprint(tmpRoot);
+    fs.writeFileSync(path.join(tmpData, 'upstream-baseline.json'), JSON.stringify({
+      version: '0.2.10',
+      codeFingerprint: realFp,
+    }), 'utf8');
+    assert.equal(readInstalledUpstreamBaseline({ root: tmpRoot, dataDir: tmpData }), '0.2.10');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpData, { recursive: true, force: true });
+  }
+});
+
+test('Issue #288: 大群纯围观好感封顶 8 分、未整理画像独立查询与 raw_events 水位线裁剪保护', async () => {
+  const { createSqliteMemoryEngine } = await import('../src/memory-sqlite.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-288-mem-'));
+  const store = createSqliteMemoryEngine({ stateDir: dir, log() {} });
+  try {
+    const t0 = Date.now() - 60_000;
+    // 1) 纯围观水群（isDirectToBot=false）连发 20 条应封顶在 8 分，不会反超直聊熟人
+    for (let i = 0; i < 20; i += 1) {
+      store.recordEvent({
+        scope: 'qq:group:8888',
+        groupId: '8888',
+        userId: '20001',
+        nickname: '水群路人',
+        text: `随便聊聊第${i}条今天天气真不错`,
+        isSelf: false,
+        isDirectToBot: false,
+        nowMs: t0 + i * 1000,
+      });
+    }
+    const ambientAff = store.getMemberDetail({ groupId: '8888', userId: '20001' }).profile;
+    assert.ok(ambientAff.affinity <= 8, `纯围观好感不应超过 8，实际=${ambientAff.affinity}`);
+
+    // 直聊熟人（isDirectToBot=true）可以涨超过 8 分
+    for (let i = 0; i < 6; i += 1) {
+      store.recordEvent({
+        scope: 'qq:group:8888',
+        groupId: '8888',
+        userId: '20002',
+        nickname: '真熟人',
+        text: `你好呀今天一起写代码第${i}轮`,
+        isSelf: false,
+        isDirectToBot: true,
+        nowMs: t0 + 30_000 + i * 1000,
+      });
+    }
+    const directAff = store.getMemberDetail({ groupId: '8888', userId: '20002' }).profile;
+    assert.ok(directAff.affinity > 8, `直聊好感应高于纯围观封顶，实际=${directAff.affinity}`);
+
+    // 2) 未整理画像独立查询：初始两位均未整理，整理后该成员不再出现
+    const unconBefore = store.listUnconsolidatedProfiles({ groupId: '8888', limit: 10 });
+    assert.equal(unconBefore.length, 2);
+    assert.equal(unconBefore[0].userId, '20002', '应优先按双向互动次数排序');
+    await store.consolidateMemberAsync({
+      groupId: '8888',
+      userId: '20002',
+      nowMs: Date.now() + 5000,
+      llmConsolidate: async () => ({
+        summary: '经常一起写代码的真熟人',
+        relation: '熟人',
+        tags: ['程序员'],
+        aliases: [],
+        jokes: [],
+        facts: [],
+        relations: [],
+      }),
+    });
+    const unconAfter = store.listUnconsolidatedProfiles({ groupId: '8888', limit: 10 });
+    assert.equal(unconAfter.some((p) => p.userId === '20002'), false);
+    assert.equal(unconAfter.some((p) => p.userId === '20001'), true);
+
+    // 3) raw_events 水位线裁剪保护：写入 250 条消息并设置水位线在较早 id，Sleep(maxRawEvents=200) 不可误删水位线之后的未整理消息
+    const extraBase = t0 + 100_000;
+    for (let i = 0; i < 250; i += 1) {
+      store.recordEvent({
+        scope: 'qq:group:9999',
+        groupId: '9999',
+        userId: '30001',
+        nickname: '活跃群友',
+        text: `第${i}条群聊记录用于测试水位线保护`,
+        isSelf: false,
+        nowMs: extraBase + i * 100,
+      });
+    }
+    const protectedWm = 30;
+    store.setWatermark('qq:group:9999', { lastEventId: protectedWm, nowMs: extraBase + 50_000 });
+    const sleepRes = store.runSleepConsolidation({ nowMs: extraBase + 60_000, maxRawEvents: 200 });
+    assert.equal(sleepRes.trimmedEvents, 29, `水位线保护下仅应裁剪 id < 30 的 29 条事件，实际 trimmed=${sleepRes.trimmedEvents}`);
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -366,6 +366,39 @@ export function createAffectionAndProfileMethods({
     });
   }
 
+  /**
+   * 独立查询尚未整理或上次整理后有新互动的成员画像（按双向互动次数与最近活跃排序）。
+   */
+  function listUnconsolidatedProfiles({ groupId = '', limit = 20, minMsgs = 1 } = {}) {
+    if (isClosed()) return [];
+    const lim = Math.min(200, Math.max(1, Number(limit) || 20));
+    const minM = Math.max(1, Number(minMsgs) || 1);
+    const gid = normalizeProfileGroupId(groupId);
+    const rows = gid
+      ? db.prepareCached(`
+          SELECT * FROM member_profiles
+          WHERE group_id = ? AND msg_count >= ? AND last_seen_at > COALESCE(consolidated_at, 0)
+          ORDER BY interaction_count DESC, last_seen_at DESC
+          LIMIT ?
+        `).all(gid, minM, lim)
+      : db.prepareCached(`
+          SELECT * FROM member_profiles
+          WHERE msg_count >= ? AND last_seen_at > COALESCE(consolidated_at, 0)
+          ORDER BY interaction_count DESC, last_seen_at DESC
+          LIMIT ?
+        `).all(minM, lim);
+    return rows.map((r) => ({
+      groupId: r.group_id,
+      userId: r.user_id,
+      nickname: sanitizeDisplayName(r.nickname, 40),
+      msgCount: Number(r.msg_count) || 0,
+      interactionCount: Number(r.interaction_count) || 0,
+      affinity: Number(r.affinity) || 0,
+      lastSeenAt: Number(r.last_seen_at) || 0,
+      consolidatedAt: Number(r.consolidated_at) || 0,
+    }));
+  }
+
   function resolveTargetMember({ groupId = '', userId = '', nickname = '' } = {}) {
     let gid = normalizeProfileGroupId(groupId);
     const rawUid = String(userId || '').trim();
@@ -999,6 +1032,7 @@ export function createAffectionAndProfileMethods({
     deleteProfile,
     listMemberEvents,
     listProfiles,
+    listUnconsolidatedProfiles,
     resolveTargetMember,
     insertAffectionLog,
     listAffectionLogs,

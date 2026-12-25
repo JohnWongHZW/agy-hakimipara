@@ -342,7 +342,7 @@ export function createSleepConsolidationMethods({
       // 阶段 4：自动汇总生成人物 / 群组 / 日记结构化 Markdown Wiki 知识页
       wikiPagesUpdated = synthesizeWikiPagesInTx(nowMs, 40);
 
-      // 裁剪过旧的 L0 原始流，保留最近 maxRawEvents 条
+      // 裁剪过旧的 L0 原始流，保留最近 maxRawEvents 条，并对未消化的 memory_watermarks 提供水位线保护
       const cntRow = db.prepareCached(`SELECT COUNT(*) AS cnt FROM raw_events`).get();
       const total = Number(cntRow?.cnt) || 0;
       const keepLimit = Math.max(200, Number(maxRawEvents) || 3000);
@@ -351,8 +351,23 @@ export function createSleepConsolidationMethods({
           SELECT id FROM raw_events ORDER BY id DESC LIMIT 1 OFFSET ?
         `).get(keepLimit - 1);
         if (cutoffRow?.id) {
-          const trimRes = db.prepareCached(`DELETE FROM raw_events WHERE id < ?`).run(cutoffRow.id);
-          trimmedEvents += Number(trimRes.changes) || 0;
+          let safeCutoffId = Number(cutoffRow.id);
+          const hardOverflowLimit = keepLimit * 2;
+          if (total <= hardOverflowLimit) {
+            try {
+              const minWmRow = db.prepareCached(`
+                SELECT MIN(last_event_id) AS min_wm FROM memory_watermarks WHERE last_event_id > 0
+              `).get();
+              const minWmId = Number(minWmRow?.min_wm) || 0;
+              if (minWmId > 0 && minWmId < safeCutoffId) {
+                safeCutoffId = minWmId;
+              }
+            } catch {}
+          }
+          if (safeCutoffId > 0) {
+            const trimRes = db.prepareCached(`DELETE FROM raw_events WHERE id < ?`).run(safeCutoffId);
+            trimmedEvents += Number(trimRes.changes) || 0;
+          }
         }
       }
 
@@ -848,16 +863,40 @@ export function createSleepConsolidationMethods({
       if (ev.id) byId.set(ev.id, ev);
     }
 
-    // 1. 拉取本人最近 24 条发言前后的紧邻群聊上下文，还原真实问答与吐槽链路
+    // 1. 优先拉取与机器人 (is_self=1) 真实双向同场互动的前后窗口，防止大群无关水话挤掉真实交互；再补齐最近发言紧邻上下文
     const stmtAround = db.prepareCached(`
       SELECT id, scope, group_id, user_id, nickname, text, is_self, created_at
       FROM raw_events
       WHERE group_id = ? AND id BETWEEN ? AND ?
       ORDER BY id ASC
     `);
-    for (const ev of ownEvents.slice(0, 24)) {
+    const selfInteractionIds = new Set();
+    const directCandidates = [];
+    const ambientCandidates = [];
+    for (const ev of ownEvents.slice(0, 60)) {
       if (!ev.id) continue;
-      const nearby = stmtAround.all(gid, Math.max(1, ev.id - 2), ev.id + 3).map(mapRow);
+      const nearby = stmtAround.all(gid, Math.max(1, ev.id - 3), ev.id + 3).map(mapRow);
+      const hasSelfNearby = nearby.some((n) => n.isSelf && Math.abs((n.createdAt || 0) - (ev.createdAt || 0)) <= 15 * 60 * 1000);
+      if (hasSelfNearby) {
+        directCandidates.push({ ev, nearby });
+        for (const n of nearby) {
+          if (Math.abs((n.createdAt || 0) - (ev.createdAt || 0)) <= 15 * 60 * 1000) {
+            selfInteractionIds.add(n.id);
+          }
+        }
+      } else if (ambientCandidates.length < 24) {
+        ambientCandidates.push({ ev, nearby });
+      }
+    }
+    for (const { ev, nearby } of directCandidates.slice(0, 20)) {
+      for (const n of nearby) {
+        if (Math.abs((n.createdAt || 0) - (ev.createdAt || 0)) <= 20 * 60 * 1000) {
+          byId.set(n.id, n);
+        }
+      }
+    }
+    const ambientBudget = Math.max(8, 24 - directCandidates.length);
+    for (const { ev, nearby } of ambientCandidates.slice(0, ambientBudget)) {
       for (const n of nearby) {
         if (Math.abs((n.createdAt || 0) - (ev.createdAt || 0)) <= 20 * 60 * 1000) {
           byId.set(n.id, n);

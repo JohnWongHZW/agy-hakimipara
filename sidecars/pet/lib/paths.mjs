@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..', '..', '..');
-const SAFE_CROSSPET_REL_RE = /^(?:(?:blink|cut|tail|under)\/)?[a-z0-9_-]{1,40}\.(?:webp|json|png)$/i;
+const SAFE_CROSSPET_REL_RE = /^(?:winter\/)?(?:(?:blink|cut|tail|under)\/)?[a-z0-9_-]{1,40}\.(?:webp|json|png)$/i;
 
 export function readDataDirRedirect(home = homedir(), geminiDir = '') {
   const candidates = [...new Set([
@@ -106,7 +106,7 @@ function* artCandidates(rawName = '', {
   const candidateDirs = strictStateOnly
     ? [
       extraStateDir ? join(resolve(extraStateDir), 'pet-assets', 'crosspet-art') : hp.artInstallDir,
-      ...(cleaned === 'rig.json' ? [join(REPO_ROOT, 'sidecars', 'pet', 'art')] : []),
+      ...(cleaned === 'rig.json' || cleaned === 'winter/rig.json' ? [join(REPO_ROOT, 'sidecars', 'pet', 'art')] : []),
     ]
     : [
       ...(extraStateDir ? [join(resolve(extraStateDir), 'pet-assets', 'crosspet-art')] : []),

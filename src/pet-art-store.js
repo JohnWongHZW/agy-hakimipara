@@ -48,6 +48,7 @@ export const CROSSPET_ART_PACK_META = Object.freeze({
 });
 
 const ALLOWED_SUBDIRS = new Set(['blink', 'cut', 'tail', 'under']);
+const ALLOWED_OUTFIT_DIRS = new Set(['winter']);
 const ALLOWED_ROOT_META = new Set(['pack-meta.json', 'rig.json', 'logo.png', 'LICENSE']);
 
 function removeTreeSafeSync(targetDir, guardRoot) {
@@ -125,7 +126,9 @@ function collectArtFilesRecursiveSync(absDir, relPrefix = '') {
     const rel = relPrefix ? `${relPrefix}/${d.name}` : d.name;
     const full = path.join(absDir, d.name);
     if (d.isDirectory()) {
-      if (!relPrefix && ALLOWED_SUBDIRS.has(d.name)) {
+      const isAllowedTop = !relPrefix && (ALLOWED_SUBDIRS.has(d.name) || ALLOWED_OUTFIT_DIRS.has(d.name));
+      const isAllowedOutfitSub = ALLOWED_OUTFIT_DIRS.has(relPrefix) && ALLOWED_SUBDIRS.has(d.name);
+      if (isAllowedTop || isAllowedOutfitSub) {
         list.push(...collectArtFilesRecursiveSync(full, rel));
       }
     } else if (d.isFile()) {
@@ -233,14 +236,18 @@ function scanArtDirStatsSync(targetDir) {
   const hasIdle = fs.existsSync(path.join(targetDir, 'idle.webp'));
   const hasCompact = fs.existsSync(path.join(targetDir, 'compact.webp'));
 
-  const walk = (dir, depth = 0) => {
+  const walk = (dir, depth = 0, parentDir = '') => {
     for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
       const fp = path.join(dir, d.name);
       let fst = null;
       try { fst = fs.lstatSync(fp); } catch {}
       if (!fst || fst.isSymbolicLink()) continue;
-      if (fst.isDirectory() && depth === 0 && ALLOWED_SUBDIRS.has(d.name)) {
-        walk(fp, 1);
+      if (fst.isDirectory()) {
+        if (depth === 0 && (ALLOWED_SUBDIRS.has(d.name) || ALLOWED_OUTFIT_DIRS.has(d.name))) {
+          walk(fp, 1, d.name);
+        } else if (depth === 1 && ALLOWED_OUTFIT_DIRS.has(parentDir) && ALLOWED_SUBDIRS.has(d.name)) {
+          walk(fp, 2, d.name);
+        }
       } else if (fst.isFile()) {
         bytesOnDisk += fst.size;
         if (d.name.toLowerCase().endsWith('.webp')) webpCount += 1;
@@ -329,17 +336,20 @@ function validateExtractedCrossPetDirSync(stageDir) {
         throw new Error(`桌宠立绘包内包含非法符号链接: ${d.name}`);
       }
       if (st.isDirectory()) {
-        if (relPrefix || !ALLOWED_SUBDIRS.has(d.name)) {
+        const isAllowedTop = !relPrefix && (ALLOWED_SUBDIRS.has(d.name) || ALLOWED_OUTFIT_DIRS.has(d.name));
+        const isAllowedOutfitSub = ALLOWED_OUTFIT_DIRS.has(relPrefix) && ALLOWED_SUBDIRS.has(d.name);
+        if (!isAllowedTop && !isAllowedOutfitSub) {
           throw new Error(`桌宠立绘包内包含不允许的子目录: ${relPrefix ? `${relPrefix}/${d.name}` : d.name}`);
         }
-        checkDir(fp, d.name);
+        checkDir(fp, relPrefix ? `${relPrefix}/${d.name}` : d.name);
         continue;
       }
       if (!st.isFile()) {
         throw new Error(`桌宠立绘包内包含非常规文件: ${d.name}`);
       }
       const lower = d.name.toLowerCase();
-      if (!relPrefix && ALLOWED_ROOT_META.has(d.name)) {
+      const isOutfitRig = ALLOWED_OUTFIT_DIRS.has(relPrefix) && d.name === 'rig.json';
+      if ((!relPrefix && ALLOWED_ROOT_META.has(d.name)) || isOutfitRig) {
         if (st.size === 0 || st.size > 4 * 1024 * 1024) {
           throw new Error(`立绘元数据文件体积异常: ${d.name}`);
         }

@@ -5,12 +5,14 @@
 // isolated temporary sandbox, verifies full ESM linkage + renderer bundle compilation, backs up
 // previous files, and atomically commits + hot-restarts the pet sidecar.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { PROTECTED_LOCAL_FILES, verifySandboxIntegrity, weaveHakimiInterop } from './interop-weaver.mjs';
+import { hagemiPaths } from './paths.mjs';
 
 const exec = promisify(execFile);
 export const UPSTREAM_REPO_SLUG = 'KCFindstr/hagemi-pet-agy';
@@ -59,20 +61,61 @@ export async function runGit(root, args) {
   return stdout.trim();
 }
 
-export function readInstalledUpstreamBaseline({ root = '', dataDir = '', fallback = HAGEMI_BASELINE_VERSION } = {}) {
-  const candidates = [
-    dataDir ? join(resolve(dataDir), 'upstream-baseline.json') : '',
-    root ? join(resolve(root), 'sidecars', 'pet', '.upstream-version.json') : '',
-  ].filter(Boolean);
-  let best = normalizeVersionTag(fallback) || HAGEMI_BASELINE_VERSION;
-  for (const file of candidates) {
+const PET_FINGERPRINT_FILES = [
+  'sidecars/pet/main.mjs',
+  'sidecars/pet/lib/settings.mjs',
+  'sidecars/pet/renderer/pet.js',
+];
+
+export function computePetCodeFingerprint(root = '') {
+  if (!root) return '';
+  const absRoot = resolve(root);
+  const hash = createHash('sha256');
+  let hit = 0;
+  for (const rel of PET_FINGERPRINT_FILES) {
+    const full = join(absRoot, ...rel.split('/'));
     try {
-      if (!existsSync(file)) continue;
-      const parsed = JSON.parse(readFileSync(file, 'utf8'));
-      const ver = normalizeVersionTag(parsed?.version || '');
-      if (ver && compareHagemiSemver(ver, best) > 0) best = ver;
+      if (!existsSync(full)) continue;
+      hash.update(`${rel}\n`);
+      hash.update(readFileSync(full, 'utf8'));
+      hit += 1;
     } catch {}
   }
+  return hit > 0 ? hash.digest('hex').slice(0, 16) : '';
+}
+
+export function readInstalledUpstreamBaseline({ root = '', dataDir = '', fallback = HAGEMI_BASELINE_VERSION } = {}) {
+  const baseVer = normalizeVersionTag(fallback) || HAGEMI_BASELINE_VERSION;
+  const codeFp = root ? computePetCodeFingerprint(root) : '';
+  const rootStampFile = root ? join(resolve(root), 'sidecars', 'pet', '.upstream-version.json') : '';
+  const dataStampFile = dataDir ? join(resolve(dataDir), 'upstream-baseline.json') : '';
+  let rootVer = '';
+  if (rootStampFile && existsSync(rootStampFile)) {
+    try {
+      const parsed = JSON.parse(readFileSync(rootStampFile, 'utf8'));
+      const ver = normalizeVersionTag(parsed?.version || '');
+      const fpOk = !parsed?.codeFingerprint || !codeFp || parsed.codeFingerprint === codeFp;
+      if (ver && fpOk) rootVer = ver;
+    } catch {}
+  }
+
+  let dataVer = '';
+  if (dataStampFile && existsSync(dataStampFile)) {
+    try {
+      const parsed = JSON.parse(readFileSync(dataStampFile, 'utf8'));
+      const ver = normalizeVersionTag(parsed?.version || '');
+      // 插件本体热更新会覆写 sidecars/pet/ 代码但保留 dataDir/upstream-baseline.json；
+      // 当 root 下存在桌宠代码时，仅当 .upstream-version.json 也存在或代码指纹一致时才采信 dataDir 记录，防止版本号与实际代码脱节。
+      const canTrustDataStamp = !codeFp
+        || Boolean(rootVer)
+        || (Boolean(parsed?.codeFingerprint) && parsed.codeFingerprint === codeFp);
+      if (ver && canTrustDataStamp) dataVer = ver;
+    } catch {}
+  }
+
+  let best = baseVer;
+  if (rootVer && compareHagemiSemver(rootVer, best) > 0) best = rootVer;
+  if (dataVer && compareHagemiSemver(dataVer, best) > 0) best = dataVer;
   return best;
 }
 
@@ -181,6 +224,67 @@ export class Updater {
       throw new Error(response.status === 403 || response.status === 429 ? 'rate_limited' : 'network');
     }
     return response.text();
+  }
+
+  async bytes(url) {
+    const response = await this.fetch(url, {
+      headers: { 'User-Agent': 'Hagemi-Pet-Updater' },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) {
+      throw new Error(response.status === 403 || response.status === 429 ? 'rate_limited' : 'network');
+    }
+    return Buffer.from(await response.arrayBuffer());
+  }
+
+  async fetchUpstreamBinary(targetTag, item) {
+    const encodedPath = item.path.split('/').map(encodeURIComponent).join('/');
+    const encodedTag = encodeURIComponent(targetTag);
+    const sources = [
+      () => this.bytes(`${RAW_BASE}/${encodedTag}/${encodedPath}`),
+      () => this.bytes(`${JSDELIVR_BASE}@${encodedTag}/${encodedPath}`),
+    ];
+    let lastError = null;
+    for (let i = 0; i < sources.length; i += 1) {
+      try {
+        return await sources[i]();
+      } catch (err) {
+        lastError = err;
+        if (err?.message === 'rate_limited') throw err;
+      }
+    }
+    throw lastError || new Error('network');
+  }
+
+  async syncUpstreamOutfitWebps(targetTag, treeList) {
+    const outfitItems = treeList.filter(item => {
+      if (!item || item.type !== 'blob' || typeof item.path !== 'string') return false;
+      return /^sidecars\/pet\/art\/winter\/(?:(?:blink|cut|tail|under)\/)?[a-z0-9_-]{1,40}\.webp$/i.test(item.path);
+    });
+    if (!outfitItems.length) return 0;
+    const hp = hagemiPaths();
+    const targetBase = hp.artInstallDir;
+    if (!targetBase || !existsSync(targetBase)) return 0;
+    let synced = 0;
+    const CONCURRENCY = 4;
+    for (let i = 0; i < outfitItems.length; i += CONCURRENCY) {
+      const batch = outfitItems.slice(i, i + CONCURRENCY);
+      await Promise.all(batch.map(async item => {
+        const rel = item.path.slice('sidecars/pet/art/'.length);
+        const dst = join(targetBase, ...rel.split('/'));
+        if (existsSync(dst)) return;
+        try {
+          const buf = await this.fetchUpstreamBinary(targetTag, item);
+          if (!buf || buf.length < 16) return;
+          mkdirSync(dirname(dst), { recursive: true });
+          const tmpFile = `${dst}.${process.pid}.tmp`;
+          writeFileSync(tmpFile, buf);
+          renameSync(tmpFile, dst);
+          synced += 1;
+        } catch {}
+      }));
+    }
+    return synced;
   }
 
   async fetchUpstreamFile(targetTag, item) {
@@ -420,11 +524,21 @@ export class Updater {
         renameSync(tmpFile, dst);
       }
 
-      // 7) Persist updated upstream baseline version
+      // 6.5) Sync upstream outfit .webp assets (e.g. winter/) into managed artInstallDir without bloating main plugin
+      try {
+        const syncedOutfit = await this.syncUpstreamOutfitWebps(targetTag, treeList);
+        if (syncedOutfit > 0) this.log(`synced ${syncedOutfit} upstream outfit webp files into artInstallDir`);
+      } catch (outfitErr) {
+        this.log(`outfit webp sync warning: ${outfitErr?.message || outfitErr}`);
+      }
+
+      // 7) Persist updated upstream baseline version with code fingerprint (prevents stale baseline after host hot-update)
+      const codeFingerprint = computePetCodeFingerprint(this.root);
       const stamp = JSON.stringify({
         version: targetVersion,
         tagName: targetTag,
         sha: this.state.latestSha || '',
+        codeFingerprint,
         repoSlug: UPSTREAM_REPO_SLUG,
         updatedAt: Date.now(),
       }, null, 2);
