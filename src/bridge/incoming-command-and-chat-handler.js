@@ -1092,7 +1092,7 @@ export function createIncomingCommandAndChatHandler({
       return;
     }
 
-    const globalHelpRes = handleGlobalHelpCommand(plainContent, { cfg, extensionManager, kind, isOwner });
+    const globalHelpRes = handleGlobalHelpCommand(plainContent, { cfg, extensionManager, kind, sessionKey: key, isOwner });
     if (globalHelpRes?.handled) {
       if (globalHelpRes.reply) await sendToQQ(key, globalHelpRes.reply);
       appendActivity?.(`${key} [help] 0-Token 全局命令总览：${plainContent.slice(0, 40)}`);

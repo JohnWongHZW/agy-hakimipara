@@ -10,6 +10,16 @@ const VALID_MENU_SCOPES = new Set(['all', 'group', 'private']);
 const MAX_MENU_COMMANDS = 30;
 const MAX_MENU_ALIASES = 8;
 
+/**
+ * 推荐的插件菜单板块名（供脚手架模板与社区插件参考，保持宽容兼容，不强拦截自定义值；
+ * 「系统管理」留给宿主内置控制台管理命令）。
+ */
+export const RECOMMENDED_MENU_GROUPS = Object.freeze([
+  '娱乐互动',
+  '实用工具',
+  '群管运维',
+]);
+
 function cleanInlineText(raw, maxLen) {
   return String(raw ?? '')
     .replace(/[\u0000-\u001F\u007F]+/g, ' ')

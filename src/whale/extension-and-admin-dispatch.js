@@ -10,6 +10,12 @@ import {
   MAX_VISION_IMAGE_BYTES,
   detectImageFormatFromBytes,
 } from './id-store-and-config.js';
+import {
+  handleGlobalHelpCommand,
+  resolveOnMessagePluginSlash,
+  resolveScopedExtensionCommand,
+  rewriteUnifiedSlashForBuiltin,
+} from '../command-hub.js';
 
 export function extractVisionImageCandidate(item, { isLoopback = false } = {}) {
   if (!item) return { ok: false, code: 'invalid_image', error: '缺少 image 数据' };
@@ -240,41 +246,142 @@ export async function dispatchWhaleExtensionInbound({
     }
   };
 
+  const trimmedEffective = String(effectiveText || '').trim();
+  const helpRes = handleGlobalHelpCommand(trimmedEffective, {
+    cfg,
+    extensionManager,
+    kind: isGroup ? 'group' : 'private',
+    sessionKey: extCtx.sessionKey,
+    isOwner: isOwnerSpeaker,
+  });
+  if (helpRes?.handled) {
+    if (msgId) rememberMsgId(msgId);
+    const helpReply = String(helpRes.reply ?? '').trim();
+    if (helpReply) runtimeState.totalReplied += 1;
+    appendActivity?.(`${extCtx.sessionKey} [help] 0-Token 全局命令总览：${trimmedEffective.slice(0, 40)}`);
+    return {
+      handled: true,
+      outcome: {
+        status: 200,
+        payload: {
+          ok: true,
+          action: helpReply ? 'reply' : 'ignore',
+          commandType: 'help',
+          reply: helpReply,
+          bubbles: helpReply ? [helpReply] : [],
+        },
+      },
+    };
+  }
+
   let extraPromptText = '';
   if (extensionManager) {
-    if (typeof extensionManager.runCommand === 'function' && String(effectiveText || '').trim().startsWith('/')) {
-      try {
-        const extCmd = await extensionManager.runCommand(effectiveText, extCtx);
-        if (extCmd?.handled) {
-          if (msgId) rememberMsgId(msgId);
-          const extReply = String(extCmd.reply ?? '').trim();
-          const extBubbles = Array.isArray(extCmd.bubbles) && extCmd.bubbles.length
-            ? extCmd.bubbles.map((b) => String(b || '').trim()).filter(Boolean)
-            : (extReply ? [extReply] : []);
-          if (extCmd.recordToHistory === true) {
-            recordExtHistoryEntries(
-              [{ extensionId: extCmd.extensionId, reply: extReply || extBubbles.join('\n'), historySummary: extCmd.historySummary }],
-              { includeUserMessage: extCmd.recordUserMessage !== false },
+    const buildExtCmdOutcome = (extCmd, fallbackExtId = 'cmd', label = '') => {
+      if (msgId) rememberMsgId(msgId);
+      const extReply = String(extCmd.reply ?? '').trim();
+      const extBubbles = Array.isArray(extCmd.bubbles) && extCmd.bubbles.length
+        ? extCmd.bubbles.map((b) => String(b || '').trim()).filter(Boolean)
+        : (extReply ? [extReply] : []);
+      if (extCmd.recordToHistory === true) {
+        recordExtHistoryEntries(
+          [{ extensionId: extCmd.extensionId || fallbackExtId, reply: extReply || extBubbles.join('\n'), historySummary: extCmd.historySummary }],
+          { includeUserMessage: extCmd.recordUserMessage !== false },
+        );
+      }
+      if (extBubbles.length) runtimeState.totalReplied += 1;
+      appendActivity?.(`${extCtx.sessionKey} [ext:${extCmd.extensionId || fallbackExtId}] ${label || senderName}：${String(effectiveText).slice(0, 60)}`);
+      return {
+        handled: true,
+        outcome: {
+          status: 200,
+          payload: {
+            ok: true,
+            action: extBubbles.length ? 'reply' : 'ignore',
+            commandType: 'extension',
+            reply: extReply || extBubbles.join('\n'),
+            bubbles: extBubbles,
+          },
+        },
+      };
+    };
+
+    if (trimmedEffective.startsWith('/')) {
+      if (typeof extensionManager.runCommand === 'function') {
+        try {
+          const scopedExt = resolveScopedExtensionCommand(trimmedEffective, extensionManager);
+          if (scopedExt) {
+            const scopedRes = await extensionManager.runCommand(
+              scopedExt.innerCommand,
+              extCtx,
+              { extensionId: scopedExt.extensionId },
             );
+            if (scopedRes?.handled) {
+              return buildExtCmdOutcome(scopedRes, scopedExt.extensionId, '定向消歧指令');
+            }
           }
-          if (extBubbles.length) runtimeState.totalReplied += 1;
-          appendActivity?.(`${extCtx.sessionKey} [ext:${extCmd.extensionId || 'cmd'}] ${senderName}：${String(effectiveText).slice(0, 60)}`);
-          return {
-            handled: true,
-            outcome: {
-              status: 200,
-              payload: {
-                ok: true,
-                action: extBubbles.length ? 'reply' : 'ignore',
-                commandType: 'extension',
-                reply: extReply || extBubbles.join('\n'),
-                bubbles: extBubbles,
-              },
-            },
-          };
+          const extCmd = await extensionManager.runCommand(effectiveText, extCtx);
+          if (extCmd?.handled) {
+            return buildExtCmdOutcome(extCmd);
+          }
+        } catch (err) {
+          log(`[whale-wechat] 扩展命令执行异常: ${err?.message ?? err}`);
         }
-      } catch (err) {
-        log(`[whale-wechat] 扩展命令执行异常: ${err?.message ?? err}`);
+      }
+
+      if (typeof extensionManager.runHook === 'function') {
+        try {
+          const onMsgSlash = resolveOnMessagePluginSlash(trimmedEffective, extensionManager);
+          if (onMsgSlash?.mode === 'ambiguous') {
+            if (msgId) rememberMsgId(msgId);
+            const ambReply = String(onMsgSlash.reply || '').trim();
+            if (ambReply) runtimeState.totalReplied += 1;
+            return {
+              handled: true,
+              outcome: {
+                status: 200,
+                payload: { ok: true, action: ambReply ? 'reply' : 'ignore', commandType: 'extension', reply: ambReply, bubbles: ambReply ? [ambReply] : [] },
+              },
+            };
+          }
+          if (onMsgSlash?.extensionId && onMsgSlash.rewrittenText) {
+            const targetedCtx = { ...extCtx, text: onMsgSlash.rewrittenText, rawText: onMsgSlash.rewrittenText };
+            const targetedHook = await extensionManager.runHook('onMessage', targetedCtx, { onlyPluginIds: [onMsgSlash.extensionId] });
+            const isTargetedBlocked = Boolean(targetedHook?.blocked || targetedHook?.block || targetedHook?.handled || targetedHook?.skipAI || targetedHook?.skipAi);
+            const targetedRepliesList = Array.isArray(targetedHook?.replies)
+              ? targetedHook.replies
+              : (targetedHook?.reply ? [{ reply: targetedHook.reply, recordToHistory: targetedHook.recordToHistory }] : []);
+            const targetedBubbles = targetedRepliesList.map((r) => String(r?.reply ?? '').trim()).filter(Boolean);
+            const targetedHistory = Array.isArray(targetedHook?.historyRecords) && targetedHook.historyRecords.length > 0
+              ? targetedHook.historyRecords
+              : targetedRepliesList.filter((r) => r?.recordToHistory === true);
+            if (targetedHistory.length > 0) {
+              const wantUser = isTargetedBlocked ? targetedHistory.some((r) => r?.recordUserMessage !== false) : false;
+              recordExtHistoryEntries(targetedHistory, { includeUserMessage: wantUser });
+            }
+            if (isTargetedBlocked || targetedBubbles.length > 0) {
+              if (msgId) rememberMsgId(msgId);
+              if (targetedBubbles.length) runtimeState.totalReplied += 1;
+              const joined = targetedBubbles.join('\n');
+              appendActivity?.(`${extCtx.sessionKey} [ext:${onMsgSlash.extensionId}] 统一斜杠转 onMessage：${trimmedEffective.slice(0, 60)}${joined ? ` -> ${joined.slice(0, 50)}` : ''}`);
+              return {
+                handled: true,
+                outcome: {
+                  status: 200,
+                  payload: {
+                    ok: true,
+                    action: targetedBubbles.length ? 'reply' : 'ignore',
+                    commandType: 'extension',
+                    reply: joined,
+                    bubbles: targetedBubbles,
+                    reason: 'extension_on_message_slash',
+                  },
+                },
+              };
+            }
+          }
+        } catch (err) {
+          log(`[whale-wechat] 扩展统一斜杠转发异常: ${err?.message ?? err}`);
+        }
       }
     }
 
@@ -345,7 +452,8 @@ export async function dispatchWhaleExtensionInbound({
     }
   }
 
-  if (String(effectiveText || '').trim().startsWith('/') && !isOwnerSpeaker) {
+  const rewrittenBuiltinSlash = rewriteUnifiedSlashForBuiltin(trimmedEffective, cfg);
+  if (trimmedEffective.startsWith('/') && !isOwnerSpeaker && !rewrittenBuiltinSlash) {
     if (msgId) rememberMsgId(msgId);
     return {
       handled: true,
@@ -356,7 +464,7 @@ export async function dispatchWhaleExtensionInbound({
     };
   }
 
-  return { handled: false, extraPromptText };
+  return { handled: false, extraPromptText, rewrittenBuiltinSlash };
 }
 
 export function applyWhaleFollowUpPromptDiet({
