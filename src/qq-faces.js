@@ -176,10 +176,15 @@ export const QQ_FACES = Object.freeze(
 
 const FACE_BY_ID = new Map();
 const FACE_BY_NAME = new Map();
+const BARE_FACE_BY_NAME = new Map();
 
 for (const face of QQ_FACES) {
   FACE_BY_ID.set(face.id, face);
-  FACE_BY_NAME.set(face.name.toLowerCase(), face);
+  const nameKey = face.name.toLowerCase();
+  FACE_BY_NAME.set(nameKey, face);
+  if ([...face.name].length >= 2) {
+    BARE_FACE_BY_NAME.set(nameKey, face);
+  }
   for (const alias of face.aliases) {
     const key = alias.toLowerCase();
     if (!FACE_BY_NAME.has(key)) FACE_BY_NAME.set(key, face);
@@ -231,6 +236,8 @@ export function formatInboundQqFace(id) {
 
 // Matches [表情:名称], [表情:179], [face:179], [face:名称] (fullwidth or ASCII colon). Never matches [CQ:...].
 const FACE_TAG_RE = /\[(?:表情|face)[:：]\s*([^\[\]\r\n]{1,24}?)\s*\]/gi;
+// Matches explicit tags above OR bare official face names like [斜眼笑] / [doge] (no colon, len 2..16).
+const FACE_OR_BARE_TAG_RE = /\[(?:(表情|face)[:：]\s*([^\[\]\r\n]{1,24}?)\s*|([^\[\]\r\n:：]{2,16}))\]/gi;
 
 export function parseQqFaceSegments(text, opts = {}) {
   const source = typeof text === 'string' ? text : String(text ?? '');
@@ -239,8 +246,13 @@ export function parseQqFaceSegments(text, opts = {}) {
     ? Math.max(1, Math.min(10, Math.round(Number(opts.maxPerBubble))))
     : DEFAULT_QQ_FACE_CONFIG.maxPerBubble;
   const nonQqFallback = opts.nonQqFallback === 'strip' ? 'strip' : 'emoji';
+  const allowBareName = opts.allowBareName !== false;
 
-  if (!source || (!source.includes('[表情') && !/\[face[:：]/i.test(source))) {
+  const hasCandidate = allowBareName
+    ? source.includes('[')
+    : (source.includes('[表情') || /\[face[:：]/i.test(source));
+
+  if (!source || !hasCandidate) {
     return {
       hasFace: false,
       faceCount: 0,
@@ -270,19 +282,36 @@ export function parseQqFaceSegments(text, opts = {}) {
     textBuf = '';
   };
 
-  FACE_TAG_RE.lastIndex = 0;
+  const tagRe = allowBareName ? FACE_OR_BARE_TAG_RE : FACE_TAG_RE;
+  tagRe.lastIndex = 0;
   let match;
-  while ((match = FACE_TAG_RE.exec(source)) !== null) {
+  while ((match = tagRe.exec(source)) !== null) {
     if (match.index > lastIndex) {
       pushText(source.slice(lastIndex, match.index));
     }
     lastIndex = match.index + match[0].length;
-    const token = match[1];
-    const face = lookupQqFaceByNameOrId(token);
-    if (!face) {
-      invalidCount += 1;
-      continue;
+
+    let face = null;
+    if (allowBareName && match[3] !== undefined) {
+      const bareRaw = match[3];
+      if (bareRaw !== bareRaw.trim() || /^\d+$/.test(bareRaw)) {
+        pushText(match[0]);
+        continue;
+      }
+      face = BARE_FACE_BY_NAME.get(bareRaw.toLowerCase()) || null;
+      if (!face) {
+        pushText(match[0]);
+        continue;
+      }
+    } else {
+      const token = allowBareName ? match[2] : match[1];
+      face = lookupQqFaceByNameOrId(token);
+      if (!face) {
+        invalidCount += 1;
+        continue;
+      }
     }
+
     if (mode === 'qq' && faceCount < maxPerBubble) {
       flushTextSegment();
       segments.push({ type: 'face', data: { id: String(face.id) } });
