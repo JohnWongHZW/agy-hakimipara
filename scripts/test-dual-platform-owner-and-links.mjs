@@ -772,6 +772,30 @@ async function run() {
     assert.equal(diagFiltered.candidateMatches[0].qqUserId, '55667788');
     assert.equal(diagFiltered.candidateMatches[0].wxUserId, '800000088');
 
+    // 仅排除微信侧时，也应独立阻断微信 800000001 与 QQ 100001 的同名配对
+    const diagWxOnlyFiltered = inspectLinkedGroupDiagnostics({
+      linkedGroups: [],
+      identityLinks: [],
+      excludeQqIds: [],
+      excludeWechatIds: ['wx_bot_self', '800000001'],
+      friends: [
+        { platform: 'qq', id: '900000001', nickname: '小猫机器人' },
+        { platform: 'wechat', id: '800000099', wxid: 'wx_bot_self', nickname: '[微信] 小猫机器人' },
+        { platform: 'qq', id: '100001', nickname: '主人本人' },
+        { platform: 'wechat', id: '800000001', nickname: '[微信] 主人本人' },
+        { platform: 'qq', id: '55667788', nickname: '普通好友阿明' },
+        { platform: 'wechat', id: '800000088', nickname: '[微信] 普通好友阿明' },
+      ],
+    });
+    assert.equal(
+      diagWxOnlyFiltered.candidateMatches.some((m) => m.wxUserId === '800000001' || m.qqUserId === '100001'),
+      false,
+      '仅排除微信账号时，微信 800000001 不应与 QQ 100001 配对',
+    );
+    assert.equal(diagWxOnlyFiltered.candidateMatches.length, 1);
+    assert.equal(diagWxOnlyFiltered.candidateMatches[0].wxUserId, '800000088');
+
+    let contactsRefreshed = false;
     const memRoutesWithContacts = createMemoryV2Routes({
       getCfg: () => cfg,
       ROOT: tmpDir,
@@ -780,25 +804,34 @@ async function run() {
       sqliteMemory,
       bot: { selfInfo: { user_id: '900000001', nickname: '小猫机器人' } },
       wechatBot: { selfInfo: { user_id: '800000099', wxid: 'wx_bot_self' } },
-      resolveOwnerWechatUid: () => '800000001',
+      // 模拟联系人缓存刷新前无法解析主人微信 UID、刷新后才可解析的场景
+      resolveOwnerWechatUid: () => (contactsRefreshed ? '800000001' : ''),
       getResolvedIdentityLinks: () => [],
-      getMemContactsCached: async () => ({
-        friends: [
-          { platform: 'qq', user_id: '900000001', nickname: '小猫机器人' },
-          { platform: 'qq', user_id: cfg.ownerQQ, nickname: '主人本人' },
-          { platform: 'qq', user_id: '55667788', nickname: '普通好友阿明', remark: '阿明' },
-          { platform: 'wechat', user_id: '800000099', wxid: 'wx_bot_self', nickname: '[微信] 小猫机器人' },
-          { platform: 'wechat', user_id: '800000001', nickname: '[微信] 主人本人' },
-          { platform: 'wechat', user_id: '800000088', nickname: '[微信] 普通好友阿明' },
-        ],
-        groups: [],
-      }),
+      getMemContactsCached: async () => {
+        contactsRefreshed = true;
+        return {
+          friends: [
+            { platform: 'qq', user_id: '900000001', nickname: '小猫机器人' },
+            { platform: 'qq', user_id: cfg.ownerQQ, nickname: '主人本人' },
+            { platform: 'qq', user_id: '55667788', nickname: '普通好友阿明', remark: '阿明' },
+            { platform: 'wechat', user_id: '800000099', wxid: 'wx_bot_self', nickname: '[微信] 小猫机器人' },
+            { platform: 'wechat', user_id: '800000001', nickname: '[微信] 主人本人' },
+            { platform: 'wechat', user_id: '800000088', nickname: '[微信] 普通好友阿明' },
+          ],
+          groups: [],
+        };
+      },
     });
     const idLinksContactsRes = await callJsonRoute(memRoutesWithContacts, {
       method: 'GET',
       urlPath: '/api/memory-v2/identity-links',
     });
     assert.equal(idLinksContactsRes.statusCode, 200);
+    assert.equal(
+      idLinksContactsRes.body?.ownerPair?.resolvedOwnerWechatUid,
+      '800000001',
+      '联系人缓存刷新后应更新 ownerPair.resolvedOwnerWechatUid',
+    );
     assert.deepEqual(
       (idLinksContactsRes.body?.availableContacts?.qq || []).map((x) => x.id),
       ['55667788'],

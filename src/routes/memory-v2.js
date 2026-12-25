@@ -371,30 +371,35 @@ export function createMemoryV2Routes(ctx) {
         const resolvedLinks = typeof ctx.getResolvedIdentityLinks === 'function'
           ? ctx.getResolvedIdentityLinks()
           : [];
+        let cached = null;
+        try {
+          cached = typeof getMemContactsCached === 'function' ? await getMemContactsCached() : null;
+        } catch {}
+        const refreshedOwnerWxUid = (typeof ctx.resolveOwnerWechatUid === 'function'
+          ? String(ctx.resolveOwnerWechatUid() || '').trim()
+          : '') || ownerPair.resolvedOwnerWechatUid;
+        if (refreshedOwnerWxUid) ownerPair.resolvedOwnerWechatUid = refreshedOwnerWxUid;
         const { excludeQqIds, excludeWechatIds } = collectSelfAndOwnerExclusions();
         const exQqSet = new Set(excludeQqIds);
         const exWxSet = new Set(excludeWechatIds.map((x) => x.toLowerCase()));
         const availableContacts = { qq: [], wechat: [] };
-        try {
-          const cached = typeof getMemContactsCached === 'function' ? await getMemContactsCached() : null;
-          for (const f of (Array.isArray(cached?.friends) ? cached.friends : [])) {
-            if (!f) continue;
-            const uid = String(f.user_id ?? f.id ?? '').trim();
-            if (!uid) continue;
-            const plat = f.platform === 'wechat' ? 'wechat' : 'qq';
-            const nick = String(f.nickname || f.name || '').replace(/^\[微信\]\s*/i, '').trim();
-            const remark = String(f.remark || '').replace(/^\[微信\]\s*/i, '').trim();
-            const display = remark && nick && remark !== nick ? `${remark} (${nick})` : (remark || nick || uid);
-            if (plat === 'qq') {
-              if (!/^\d{4,20}$/.test(uid) || exQqSet.has(uid)) continue;
-              availableContacts.qq.push({ id: uid, name: display, nick, remark });
-            } else {
-              const rawRef = String(f.wechatId || f.alias || f.wxid || f.rawId || '').trim();
-              if (exWxSet.has(uid.toLowerCase()) || (rawRef && exWxSet.has(rawRef.toLowerCase()))) continue;
-              availableContacts.wechat.push({ id: uid, rawId: rawRef, name: display, nick, remark });
-            }
+        for (const f of (Array.isArray(cached?.friends) ? cached.friends : [])) {
+          if (!f) continue;
+          const uid = String(f.user_id ?? f.id ?? '').trim();
+          if (!uid) continue;
+          const plat = f.platform === 'wechat' ? 'wechat' : 'qq';
+          const nick = String(f.nickname || f.name || '').replace(/^\[微信\]\s*/i, '').trim();
+          const remark = String(f.remark || '').replace(/^\[微信\]\s*/i, '').trim();
+          const display = remark && nick && remark !== nick ? `${remark} (${nick})` : (remark || nick || uid);
+          if (plat === 'qq') {
+            if (!/^\d{4,20}$/.test(uid) || exQqSet.has(uid)) continue;
+            availableContacts.qq.push({ id: uid, name: display, nick, remark });
+          } else {
+            const rawRef = String(f.wechatId || f.alias || f.wxid || f.rawId || '').trim();
+            if (exWxSet.has(uid.toLowerCase()) || (rawRef && exWxSet.has(rawRef.toLowerCase()))) continue;
+            availableContacts.wechat.push({ id: uid, rawId: rawRef, name: display, nick, remark });
           }
-        } catch {}
+        }
         sendJson({ ok: true, ownerPair, links, resolvedLinks, availableContacts });
         return true;
       }
