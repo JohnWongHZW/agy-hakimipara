@@ -327,7 +327,7 @@ export class WhaleWeChatIdStore {
       wxid: bareWxid,
       wechatId: cleanCustomWxId,
       scopedKey,
-      name: cleanName || cleanRemark || bareWxid,
+      name: cleanName || bareWxid,
       remark: cleanRemark,
       is_group: Boolean(isGroup),
       accountId: cleanAcc,

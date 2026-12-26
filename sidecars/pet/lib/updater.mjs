@@ -84,6 +84,23 @@ export function computePetCodeFingerprint(root = '') {
   return hit > 0 ? hash.digest('hex').slice(0, 16) : '';
 }
 
+function isLegacyStampConsistentWithCode(root, ver, baseVer) {
+  if (!root || compareHagemiSemver(ver, baseVer) <= 0) return true;
+  // 旧版记录缺少 codeFingerprint 时：若声明 >= 0.2.7，必须校验 settings.mjs 中真实存在上游冬装 outfit 配置；
+  // 否则说明插件热更新已将 sidecars/pet/ 覆写回退到旧基线，必须拒绝采信以免误判为最新版。
+  if (compareHagemiSemver(ver, '0.2.7') >= 0) {
+    try {
+      const settingsPath = join(resolve(root), 'sidecars', 'pet', 'lib', 'settings.mjs');
+      if (!existsSync(settingsPath)) return false;
+      const src = readFileSync(settingsPath, 'utf8');
+      return /\boutfit\b/.test(src);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export function readInstalledUpstreamBaseline({ root = '', dataDir = '', fallback = HAGEMI_BASELINE_VERSION } = {}) {
   const baseVer = normalizeVersionTag(fallback) || HAGEMI_BASELINE_VERSION;
   const codeFp = root ? computePetCodeFingerprint(root) : '';
@@ -94,7 +111,10 @@ export function readInstalledUpstreamBaseline({ root = '', dataDir = '', fallbac
     try {
       const parsed = JSON.parse(readFileSync(rootStampFile, 'utf8'));
       const ver = normalizeVersionTag(parsed?.version || '');
-      const fpOk = !parsed?.codeFingerprint || !codeFp || parsed.codeFingerprint === codeFp;
+      const fpOk = !codeFp
+        || (parsed?.codeFingerprint
+          ? parsed.codeFingerprint === codeFp
+          : isLegacyStampConsistentWithCode(root, ver, baseVer));
       if (ver && fpOk) rootVer = ver;
     } catch {}
   }
@@ -105,10 +125,12 @@ export function readInstalledUpstreamBaseline({ root = '', dataDir = '', fallbac
       const parsed = JSON.parse(readFileSync(dataStampFile, 'utf8'));
       const ver = normalizeVersionTag(parsed?.version || '');
       // 插件本体热更新会覆写 sidecars/pet/ 代码但保留 dataDir/upstream-baseline.json；
-      // 当 root 下存在桌宠代码时，仅当 .upstream-version.json 也存在或代码指纹一致时才采信 dataDir 记录，防止版本号与实际代码脱节。
+      // 当 root 下存在桌宠代码时，仅当 .upstream-version.json 校验通过、或 codeFingerprint 严格匹配、或旧记录通过代码特征校验时才采信。
       const canTrustDataStamp = !codeFp
         || Boolean(rootVer)
-        || (Boolean(parsed?.codeFingerprint) && parsed.codeFingerprint === codeFp);
+        || (parsed?.codeFingerprint
+          ? parsed.codeFingerprint === codeFp
+          : isLegacyStampConsistentWithCode(root, ver, baseVer));
       if (ver && canTrustDataStamp) dataVer = ver;
     } catch {}
   }

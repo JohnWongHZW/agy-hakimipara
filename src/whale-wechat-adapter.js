@@ -559,10 +559,13 @@ export function createWhaleWeChatAdapter({
       deferSave: true,
     });
     if (!hasReadableInboundName) {
-      // 隐私边界（#284）：微信群聊严禁读取私人通讯录备注 remark，仅回退公开 name；私聊才允许回退 remark
+      // 隐私边界（#284）：微信群聊严禁读取私人通讯录备注 remark，且拦截历史旧缓存中 name === remark 的污染值；私聊才允许回退 remark
+      const recName = String(senderUpsert?.record?.name || '').trim();
+      const recRemark = String(senderUpsert?.record?.remark || '').trim();
+      const safeGroupCachedName = (recName && (!recRemark || recName !== recRemark)) ? recName : '';
       const fallbackRaw = isGroup
-        ? (senderUpsert?.record?.name || '')
-        : (senderUpsert?.record?.remark || senderUpsert?.record?.name || '');
+        ? safeGroupCachedName
+        : (recRemark || recName || '');
       const cachedNick = sanitizeDisplayName(fallbackRaw, 48);
       if (cachedNick && !/^wxid_[a-z0-9_-]{3,}$/i.test(cachedNick)) {
         senderName = cachedNick;
