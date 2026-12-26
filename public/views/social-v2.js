@@ -580,6 +580,7 @@ async function loadV2Config(options = {}) {
     const rcEl = document.getElementById('v2RepeatChainEnabled');
     const rcThreshEl = document.getElementById('v2RepeatChainThreshold');
     const rcMaxCharsEl = document.getElementById('v2RepeatChainMaxChars');
+    const rcAllowAtOnlyEl = document.getElementById('v2RepeatChainAllowInAtOnly');
     const lfEl = document.getElementById('v2LongForwardEnabled');
     const qfEl = document.getElementById('v2QqFaceEnabled');
     const lmfEl = document.getElementById('v2LongMessageFoldEnabled');
@@ -589,6 +590,7 @@ async function loadV2Config(options = {}) {
     if (rcEl) rcEl.checked = rc.enabled !== false;
     if (rcThreshEl) rcThreshEl.value = String(Math.min(10, Math.max(2, Math.round(Number(rc.threshold) || 3))));
     if (rcMaxCharsEl) rcMaxCharsEl.value = String(Math.min(400, Math.max(10, Math.round(Number(rc.maxChars) || 40))));
+    if (rcAllowAtOnlyEl) rcAllowAtOnlyEl.checked = rc.allowInAtOnly === true;
     if (lfEl) lfEl.checked = lf.enabled !== false;
     if (qfEl) qfEl.checked = qf.enabled !== false;
     if (lmfEl) lmfEl.checked = lmf.enabled !== false;
@@ -757,6 +759,7 @@ async function saveV2Config(options = {}) {
       enabled: document.getElementById('v2RepeatChainEnabled')?.checked !== false,
       threshold: Math.min(10, Math.max(2, Math.round(Number(document.getElementById('v2RepeatChainThreshold')?.value) || 3))),
       maxChars: Math.min(400, Math.max(10, Math.round(Number(document.getElementById('v2RepeatChainMaxChars')?.value) || 40))),
+      allowInAtOnly: document.getElementById('v2RepeatChainAllowInAtOnly')?.checked === true,
     },
     longForward: {
       enabled: document.getElementById('v2LongForwardEnabled')?.checked !== false
@@ -1023,6 +1026,7 @@ const V2_SELF_SAVING_CONTROL_IDS = new Set([
   'v2GroupWelcomeTemplate',
   'v2RepeatChainThreshold',
   'v2RepeatChainMaxChars',
+  'v2RepeatChainAllowInAtOnly',
   'v2LockAgentWakeOverride',
 ]);
 let __v2ScopedAutoSaveTimer = null;

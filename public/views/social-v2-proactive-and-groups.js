@@ -819,11 +819,12 @@ for (const id of ['v2GroupWelcomeMode', 'v2GroupWelcomeTemplate']) {
     }
   });
 }
-for (const id of ['v2RepeatChainThreshold', 'v2RepeatChainMaxChars']) {
+for (const id of ['v2RepeatChainThreshold', 'v2RepeatChainMaxChars', 'v2RepeatChainAllowInAtOnly']) {
   document.getElementById(id)?.addEventListener('change', async () => {
     if (typeof window !== 'undefined' && window.__v2HydratingForm) return;
     const threshEl = document.getElementById('v2RepeatChainThreshold');
     const maxCharsEl = document.getElementById('v2RepeatChainMaxChars');
+    const allowAtOnlyEl = document.getElementById('v2RepeatChainAllowInAtOnly');
     if (!threshEl || !maxCharsEl) return;
     let threshold = Number(threshEl.value);
     if (!Number.isFinite(threshold)) threshold = 3;
@@ -831,6 +832,7 @@ for (const id of ['v2RepeatChainThreshold', 'v2RepeatChainMaxChars']) {
     let maxChars = Number(maxCharsEl.value);
     if (!Number.isFinite(maxChars)) maxChars = 40;
     maxChars = Math.min(400, Math.max(10, Math.round(maxChars)));
+    const allowInAtOnly = allowAtOnlyEl?.checked === true;
     threshEl.value = String(threshold);
     maxCharsEl.value = String(maxChars);
     try {
@@ -839,11 +841,12 @@ for (const id of ['v2RepeatChainThreshold', 'v2RepeatChainMaxChars']) {
           enabled: document.getElementById('v2RepeatChainEnabled')?.checked !== false,
           threshold,
           maxChars,
+          allowInAtOnly,
         },
         activePreset: '',
       });
       if (r?.ok) markV2ManualPresetState();
-      showConsoleToast(r?.ok ? `✅ 跟风复读参数已保存（${threshold} 条 · 最长 ${maxChars} 字）` : ('❌ 保存失败：' + (r?.error || '未知错误')));
+      showConsoleToast(r?.ok ? `✅ 跟风复读参数已保存（${threshold} 条 · 最长 ${maxChars} 字${allowInAtOnly ? ' · 仅@群生效' : ''}）` : ('❌ 保存失败：' + (r?.error || '未知错误')));
     } catch (err) {
       showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
     }

@@ -2152,17 +2152,25 @@ export function createIncomingCommandAndChatHandler({
 
       if (
         kind === 'group'
-        && !isAtOnlyGroup
+        && !socialV2.paused
+        && !isGroupMutedNow(key)
+        && (!isAtOnlyGroup || cfg.socialV2?.repeatChain?.allowInAtOnly === true)
         && !quoteTargetIsSelf
         && !explicitAtSelfForRepeat
         && !hasAtAllWithoutExplicitSelf(event?.message, event?.self_id ?? selfUserId)
       ) {
         const hit = repeatChain.observe(key, event.user_id, plainContent, cfg.socialV2?.repeatChain, Date.now(), event.message);
         if (hit.shouldRepeat && hit.text) {
-          void sendToQQ(key, hit.text, { ai: false, segments: hit.segments }).catch(() => {});
-          recordSentMessagesV2(key, [hit.text]);
-          appendActivity(`${key} [repeat_chain] 0 Token 跟风复读：${hit.text}`);
-          log(`[repeat_chain] ${key} 触发 0 Token 跟风复读: ${hit.text}`);
+          void sendToQQ(key, hit.text, { ai: false, segments: hit.segments })
+            .then(() => {
+              recordSentMessagesV2(key, [hit.text]);
+              appendActivity(`${key} [repeat_chain] 0 Token 跟风复读：${hit.text}`);
+              log(`[repeat_chain] ${key} 触发 0 Token 跟风复读: ${hit.text}`);
+            })
+            .catch((err) => {
+              appendActivity(`${key} [repeat_chain] 0 Token 跟风复读发送失败：${err?.message ?? err}`);
+              log(`[repeat_chain] ${key} 跟风复读发送失败: ${err?.message ?? err}`);
+            });
           return;
         }
       }

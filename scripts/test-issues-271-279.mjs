@@ -348,7 +348,7 @@ test('Issue #285: 记忆与好感度范围筛选器正确区分 QQ 私聊 / 微�
   assert.ok(memHtml.includes('data-mem-filter="wechat_groups"'));
 
   const whaleSrc = fs.readFileSync(path.join(process.cwd(), 'src/whale-wechat-adapter.js'), 'utf8');
-  assert.ok(whaleSrc.includes('isGroup\n        ? (senderUpsert?.record?.name'), '微信群聊缺少昵称时严禁回退读取私人通讯录备注 remark');
+  assert.ok(whaleSrc.includes('safeGroupCachedName') && whaleSrc.includes('recName !== recRemark'), '微信群聊缺少昵称时严禁回退读取私人通讯录备注 remark');
 });
 
 test('Issue #287: 自定义非猫猫角色卡在 Sleep/预洗白/高好感/尾锚 Frontmatter/手账与本地兜底日程中无硬编码猫猫污染', async () => {
@@ -450,9 +450,29 @@ test('Issue #289: 桌宠冬装路径/骨骼注入与热更新覆写后 baseline 
       codeFingerprint: realFp,
     }), 'utf8');
     assert.equal(readInstalledUpstreamBaseline({ root: tmpRoot, dataDir: tmpData }), '0.2.10');
+
+    // 旧版记录缺少 codeFingerprint 且 settings.mjs 无上游 outfit 特征时，即使 .upstream-version.json 残留也必须回落 0.2.5
+    fs.rmSync(path.join(tmpData, 'upstream-baseline.json'), { force: true });
+    fs.writeFileSync(path.join(tmpRoot, 'sidecars', 'pet', '.upstream-version.json'), JSON.stringify({
+      version: '0.2.10',
+    }), 'utf8');
+    assert.equal(readInstalledUpstreamBaseline({ root: tmpRoot, dataDir: tmpData }), '0.2.5');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
     fs.rmSync(tmpData, { recursive: true, force: true });
+  }
+});
+
+test('Issue #284 补修: WhaleWeChatIdStore 严禁将私人 remark 写入公开 name，群聊拒绝回退历史 name===remark 污染缓存', async () => {
+  const { WhaleWeChatIdStore } = await import('../src/whale/id-store-and-config.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-284-cache-'));
+  try {
+    const store = new WhaleWeChatIdStore(path.join(dir, 'contacts.json'));
+    const res = store.upsert({ wxKey: 'wxid_secret01', displayName: '', remark: '我的私人小号备注', isGroup: false });
+    assert.equal(res.record.remark, '我的私人小号备注');
+    assert.notEqual(res.record.name, '我的私人小号备注', '新建记录不得把私人 remark 写进公开 name');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
