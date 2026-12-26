@@ -27,6 +27,7 @@ import {
   synthesizeFallbackRoleAnchor,
 } from './role-card.js';
 import { buildSuspectedMemeTurnHint, detectSuspectedMeme } from './meme-suspect.js';
+import { normalizeRepeatChainConfig } from './group-enhancements.js';
 import { SENSITIVE_RE } from './sensitive.js';
 import { handleTrpgCommand } from './trpg-dice.js';
 import { executeHostLookupAsync, extractSafeSentencePrefix, parseV2FastEnvelope } from './v2-hybrid-speedup.js';
@@ -100,6 +101,8 @@ export function createWhaleWeChatAdapter({
   semanticAux = null,
   reminderStore = null,
   trpgStore = null,
+  repeatChain = null,
+  resolveSessionWakeOverride = null,
   extensionManager = null,
   wechatHealth = null,
   wechatEntityIds = null,
@@ -883,6 +886,62 @@ export function createWhaleWeChatAdapter({
       || nameCalled;
 
     if (isGroup && !isAddressed) {
+      const rcCfg = normalizeRepeatChainConfig(cfg.socialV2?.repeatChain);
+      const sessionWakeOv = typeof resolveSessionWakeOverride === 'function'
+        ? resolveSessionWakeOverride(sessionKey)
+        : null;
+      const isWechatAtOnly = (wCfg.groupRequireAt !== false && !(wCfg.freeChatChance > 0))
+        || sessionWakeOv?.preset === 'at_only';
+      if (repeatChain && rcCfg.enabled && (!isWechatAtOnly || rcCfg.allowInAtOnly)) {
+        const hasInboundMedia = inboundImages.length > 0
+          || (Array.isArray(inboundRich?.mediaItems) && inboundRich.mediaItems.length > 0);
+        const repeatSampleText = hasInboundMedia ? '' : effectiveText;
+        const hit = repeatChain.observe(
+          sessionKey,
+          String(senderNumId || rawSenderId || senderName || '').trim(),
+          repeatSampleText,
+          rcCfg,
+          Date.now(),
+        );
+        if (hit?.shouldRepeat && hit.text) {
+          recordConversationHistory({
+            sessionKey,
+            isGroup,
+            groupNumId,
+            senderNumId,
+            senderName,
+            text: effectiveText,
+            isOwner: isOwnerSpeaker,
+            isDirectToBot: false,
+            isSelf: false,
+          });
+          recordConversationHistory({
+            sessionKey,
+            isGroup,
+            groupNumId,
+            senderNumId: 'self',
+            senderName: cfg.wechat?.selfName || '我',
+            text: hit.text,
+            isOwner: false,
+            isDirectToBot: false,
+            isSelf: true,
+          });
+          runtimeState.totalReplied += 1;
+          if (msgId) rememberMsgId(msgId);
+          appendActivity(`${sessionKey} [repeat_chain] 微信群 0 Token 跟风复读：${hit.text}`);
+          log(`[repeat_chain] ${sessionKey} 微信群触发 0 Token 跟风复读: ${hit.text}`);
+          return {
+            status: 200,
+            payload: {
+              ok: true,
+              action: 'reply',
+              reply: hit.text,
+              bubbles: [hit.text],
+              commandType: 'repeat_chain',
+            },
+          };
+        }
+      }
       let ignoreReason = '';
       if (wCfg.groupRequireAt !== false) {
         if (!(wCfg.freeChatChance > 0 && Math.random() < wCfg.freeChatChance)) {

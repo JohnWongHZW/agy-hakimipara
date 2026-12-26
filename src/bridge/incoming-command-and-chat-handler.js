@@ -2152,7 +2152,7 @@ export function createIncomingCommandAndChatHandler({
 
       if (
         kind === 'group'
-        && !isAtOnlyGroup
+        && (!isAtOnlyGroup || cfg.socialV2?.repeatChain?.allowInAtOnly === true)
         && !quoteTargetIsSelf
         && !explicitAtSelfForRepeat
         && !hasAtAllWithoutExplicitSelf(event?.message, event?.self_id ?? selfUserId)

@@ -1398,7 +1398,7 @@ async function main() {
     STATE_DIR, getCfg: () => cfg, getCurrentMode: () => currentMode, getDshReady: () => dshReady,
     getIsAgyBackend: () => isAgyBackend, getApi: () => api, getSocialV2: () => socialV2,
     getSocialV2State, saveSocialV2State, sqliteMemory, sharedMemory, companionState, agyDailySchedule,
-    silenceJudge, reminderStore, trpgStore, extensionManager, wechatHealth, wechatEntityIds, sessionTransportMap, memContactsCache,
+    silenceJudge, reminderStore, trpgStore, repeatChain, resolveSessionWakeOverride: resolveSessionWakeOverrideV2, extensionManager, wechatHealth, wechatEntityIds, sessionTransportMap, memContactsCache,
     applyContactsSnapshot, allowed, isOwnerUser, isOwnerWechatSessionKey, getOwnerInteropContext,
     desktopPetRuntime, resolveSessionRole, readRoleState, writeRoleState, readRoleContent, roleFilePath,
     sanitizeRoleName, getRoleInjectMaxChars: () => roleInjectMaxChars, genericChannelLocks, genericWakeCounter,

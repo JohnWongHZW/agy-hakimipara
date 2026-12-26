@@ -21,6 +21,7 @@ export const DEFAULT_REPEAT_CHAIN_CONFIG = Object.freeze({
   minDistinctUsers: 2, // 至少来自 2 位不同群友，防止单人刷屏诱导
   cooldownMs: 180000,  // 同群复读冷却 3 分钟
   maxChars: 40,        // 仅对 2~40 字短句生效
+  allowInAtOnly: false, // 仅@唤醒群（含微信「群聊需@」）是否仍允许 0-Token 跟风复读
 });
 
 export const DEFAULT_LONG_FORWARD_CONFIG = Object.freeze({
@@ -42,6 +43,7 @@ export function normalizeRepeatChainConfig(raw = {}) {
     minDistinctUsers: clamp(src.minDistinctUsers, DEFAULT_REPEAT_CHAIN_CONFIG.minDistinctUsers, 1, 5),
     cooldownMs: clamp(src.cooldownMs, DEFAULT_REPEAT_CHAIN_CONFIG.cooldownMs, 10000, 3600000),
     maxChars: clamp(src.maxChars, DEFAULT_REPEAT_CHAIN_CONFIG.maxChars, 10, 400),
+    allowInAtOnly: src.allowInAtOnly === true,
   };
 }
 
